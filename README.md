@@ -58,7 +58,9 @@ with AltairSim("altair8800.ini", cwd="myproject") as sim:
 | `simdrive/run` | run a script with the venv interpreter |
 | `simdrive/project_template/` | starting point for a new project |
 | `simdrive/examples/` | runnable `hello_asm` / `breakpoint` / `smoke_test` |
+| `notepad/` | a real project: builds NOTEPAD.COM (M80/L80) and runs a 46-assertion full-screen smoke test |
 | `control.exp`, `boot_cpm.exp` | standalone `expect` scripts (boot / quit, boot CP/M) |
+| `make_pdfs.sh` | render the Markdown docs to PDF |
 
 ## Highlights
 
@@ -69,10 +71,13 @@ with AltairSim("altair8800.ini", cwd="myproject") as sim:
   from the project `.ini` (DSK, HDSK, FDC+, Tarbell, VersaFloppy II, …).
 - **Debugging** — `^E` to `sim>`, breakpoints (exec / memory / opcode),
   `S`/`N`/`C` (step / step-over / continue), `REG` / `M` / `E` / history.
+- **Full-screen programs** — `enable_dsr` answers the editor's terminal-size
+  probe and `run_until_quiet` waits for the screen to settle, so screen editors
+  can be driven and asserted on via `vt100.py` (see `notepad/smoke_np.py`).
 
 See **`SIMULATOR.md`** for the complete reference, including the known
 shared-console limitation (and why there are separate `cont()` / `resume()`
-methods).
+methods) and how to drive full-screen programs.
 
 ## Creating a new project
 

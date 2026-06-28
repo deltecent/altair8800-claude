@@ -7,3 +7,6 @@ __pycache__/
 simdrive/examples/_work/
 *.DSK
 *.BAK
+
+# macOS
+.DS_Store

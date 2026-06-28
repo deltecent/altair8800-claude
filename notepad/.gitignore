@@ -5,6 +5,9 @@
 /src/NPBLD.INC
 *.REL
 
+# Smoke-test scratch file (written by smoke_np.py via W)
+/TEST.TXT
+
 # TEMPLATE.DSK is a needed build input (carries M80/L80); keep it despite the
 # repo-root "*.DSK" rule.
 !TEMPLATE.DSK

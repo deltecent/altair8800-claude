@@ -102,6 +102,7 @@ class AltairSim:
         sim_prompt=SIM_PROMPT,
         timeout=60,
         logfile=None,
+        wru=0x05,
     ):
         """Spawn the simulator.
 
@@ -117,6 +118,11 @@ class AltairSim:
         timeout   — default seconds to wait in expect calls.
         logfile   — optional writable text stream; all console traffic is teed
                     to it (pass ``sys.stdout`` to watch live).
+        wru       — the simulator's WRU (interrupt-to-``sim>``) character, as a
+                    byte value.  Default 0x05 (^E).  If the guest program needs
+                    ^E itself (e.g. an editor's end-of-line key), remap it with
+                    ``set console wru=<hex>`` in the ini and pass the same value
+                    here so ``to_sim``/breakpoints use the new char.
         """
         sim = sim or default_sim()
         # Resolve a bare name (e.g. "altair8800") against PATH so os.access works.
@@ -136,6 +142,9 @@ class AltairSim:
         self.timeout = timeout
         self._in_sim = False          # True when parked at the sim> prompt
         self.last_output = ""         # console text from the most recent call
+        self._dsr = None              # (rows, cols) to answer DSR queries, or None
+        self._dsr_tail = ""           # carry for an ESC[6n split across reads
+        self._wru = chr(wru)          # WRU char to escape a running guest to sim>
 
         args = [os.path.basename(ini)] if ini else []
         self.child = pexpect.spawn(
@@ -198,6 +207,58 @@ class AltairSim:
         self.send(line + "\r")
         return self.expect(prompt or self.prompt, timeout)
 
+    # ------------------------------------------------------------- full-screen
+
+    def enable_dsr(self, rows, cols):
+        """Answer the guest's terminal-size probe, emulating a (rows x cols) VT100.
+
+        Full-screen CP/M programs (editors) discover the terminal size by homing
+        the cursor to a huge position (``ESC[999;999H``) and then asking where it
+        landed (``ESC[6n``, Device Status Report).  A real terminal clamps to its
+        size and replies ``ESC[rows;colsR``.  Under a pty nothing answers, so the
+        program hangs or mis-sizes.  Call this before launching such a program;
+        ``run_until_quiet`` then watches for the query and sends the reply.
+        """
+        self._dsr = (rows, cols)
+
+    def run_until_quiet(self, quiet=0.3, timeout=30):
+        """Pump console output until it stays silent for *quiet* seconds.
+
+        A full-screen program never returns to the ``A0>`` prompt, so there is no
+        sentinel to ``expect``.  Instead this reads output until it settles — the
+        program has finished redrawing and parked polling the keyboard (the poll
+        produces no output).  If ``enable_dsr`` was called, any ``ESC[6n`` query
+        seen in the stream is answered immediately.  Returns the new output.
+
+        Tune *quiet* up if a redraw has internal pauses longer than the window
+        (false "settled"); down to go faster once you know it's reliable.
+        """
+        deadline = time.time() + timeout
+        out = []
+        while True:
+            try:
+                data = self.child.read_nonblocking(size=4096, timeout=quiet)
+            except pexpect.TIMEOUT:
+                break                      # no output for `quiet`s -> settled
+            except pexpect.EOF:
+                break
+            out.append(data)
+            if self._dsr is not None and data:
+                self._answer_dsr(data)
+            if time.time() > deadline:
+                break
+        self.last_output = "".join(out)
+        return self.last_output
+
+    def _answer_dsr(self, data):
+        """Reply ESC[rows;colsR to each ESC[6n in the stream (handles splits)."""
+        buf = self._dsr_tail + data
+        while "\x1b[6n" in buf:
+            rows, cols = self._dsr
+            self.child.send("\x1b[%d;%dR" % (rows, cols))
+            buf = buf.split("\x1b[6n", 1)[1]
+        self._dsr_tail = buf[-3:]          # keep a tail for ESC[6 | n across reads
+
     # ----------------------------------------------------------- file transfer
 
     def put(self, name, text, convert=True):
@@ -248,7 +309,7 @@ class AltairSim:
         """
         if self._in_sim:
             return ""
-        self.child.send("\x05")            # ^E = WRU, drop to sim>
+        self.child.send(self._wru)         # WRU (default ^E), drop to sim>
         self._expect([self.sim_prompt])
         self._in_sim = True
         self.last_output = self.child.before

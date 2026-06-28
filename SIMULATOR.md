@@ -95,10 +95,12 @@ once updates boot, command-completion, and the test harness together.
 ```python
 AltairSim(ini=None, *, sim=None, cwd=None,    # sim default: $SIM or PATH altair8800
           prompt=DEFAULT_PROMPT, sim_prompt="sim> ",
-          timeout=60, logfile=None)
+          timeout=60, logfile=None, wru=0x05)
 ```
 
-`logfile=sys.stdout` tees all console traffic so you can watch live. Use as a
+`logfile=sys.stdout` tees all console traffic so you can watch live (pass an
+`io.StringIO` to capture it for the VT100). `wru` is the simulator's
+interrupt-to-`sim>` character — see "Driving full-screen programs". Use as a
 context manager (quits on exit) or call `sim.quit()` / `sim.close()`.
 
 ### Guest console
@@ -114,6 +116,15 @@ context manager (quits on exit) or call `sim.quit()` / `sim.close()`.
 `cmd` and `send_expect` are the workhorses — equivalent to `cpm_sim`'s
 `send_expect`. They return the console text up to the prompt, so you assert on
 it directly.
+
+### Full-screen programs
+
+| Method | Purpose |
+|--------|---------|
+| `enable_dsr(rows, cols)` | answer the editor's `ESC[6n` terminal-size probe as a (rows×cols) VT100 |
+| `run_until_quiet(quiet=0.3)` | run until output is silent for `quiet`s (the screen has settled); also answers DSR queries |
+
+See "Driving full-screen programs" below.
 
 ### File transfer (R / W)
 
@@ -241,6 +252,67 @@ point the guest console can move to its own channel and the workaround goes away
 
 ---
 
+## Driving full-screen programs (editors)
+
+A full-screen CP/M program (a screen editor) never returns to `A0>` while
+running and addresses the cursor with escape sequences. Three things make it
+drivable; `notepad/smoke_np.py` is a complete worked example.
+
+**1. Capture the screen.** Pass an `io.StringIO` as `logfile` so all console
+output is teed to it, then feed it to the bundled `VT100` to get a rendered
+grid, cursor position, and reverse-video map:
+
+```python
+import io
+from vt100 import VT100
+cap = io.StringIO()
+sim = AltairSim("smoke.ini", cwd=proj, logfile=cap, wru=0x1c)
+sim.boot(); sim.rfile("EDIT.COM"); sim.rfile("FILE.TXT")
+sim.enable_dsr(24, 80)               # answer the terminal-size probe
+cap.seek(0); cap.truncate(0)         # so the grid reflects only the editor
+sim.send("EDIT FILE.TXT\r")
+sim.run_until_quiet()                # let it draw and settle
+v = VT100(24, 80); v.feed(cap.getvalue())
+print(v.render()); print(v.row, v.col)
+sim.send("X"); sim.run_until_quiet() # a keystroke, then wait for the redraw
+```
+
+**2. `enable_dsr(rows, cols)` — terminal-size probe.** Editors discover the
+screen size by homing the cursor to `ESC[999;999H` then asking where it landed
+(`ESC[6n`, Device Status Report). A real terminal clamps and replies
+`ESC[rows;colsR`; under a pty nothing answers, so the program hangs or mis-sizes.
+`enable_dsr` makes `run_until_quiet` watch for the query and send the reply.
+
+**3. `run_until_quiet(quiet=0.3)` — quiescence instead of a prompt.** With no
+`A0>` sentinel, this reads output until it stays silent for `quiet` seconds (the
+program finished redrawing and parked polling the keyboard). It is the
+full-screen analog of `cmd`'s "wait for the prompt".
+
+### Two timing rules
+
+- **Slow the throttle for interactive work.** The DSR reply and multi-byte keys
+  (arrow keys) travel over the pty with real latency, and the guest reads each
+  byte under a bounded per-character timeout. If the simulator runs fast, that
+  timeout elapses in too little wall-clock and the reply arrives mid-read (its
+  tail then leaks in as typed text). A slow throttle (`set throttle 10K/1`)
+  widens the window so input arrives intact. Use the **opposite** for builds:
+  run M80/L80/ASM **unthrottled** (full host speed) since they take no console
+  input mid-run — see `notepad/altair8800.ini` (build) vs `notepad/smoke.ini`
+  (test).
+
+- **Remap WRU if the program needs `^E`.** The simulator's interrupt-to-`sim>`
+  character defaults to `^E` (0x05) — the same key many editors use for
+  end-of-line. Remap it with `set console wru=<hex>` in the ini (e.g.
+  `set console wru=1c` for `^\`) and pass the matching `wru=0x1c` to `AltairSim`
+  so `to_sim()`/breakpoints use the new char while `^E` reaches the guest.
+
+> Reading guest memory mid-session (`mem`/`regs`) uses `^E` to reach `sim>`,
+> which stops the editor and triggers the shared-console issue above. Do it only
+> on an editor instance you are about to discard (as the smoke test does for its
+> one `NEDIT` geometry check), not one you will keep typing into.
+
+---
+
 ## Other controllers and machine config
 
 The `.ini` defines the machine. The template boots MITS 88-DCDD:
@@ -329,20 +401,27 @@ yourself. R/W themselves transfer raw bytes (no translation).
 ## Testing
 
 Write tests as plain Python scripts that boot a fresh disk, build/run the
-program, and assert on what it produced — the same pattern as `cpm_sim`. See
-`examples/smoke_test.py`. The four ways to observe the guest:
+program, and assert on what it produced — the same pattern as `cpm_sim`. A simple
+line-oriented example is `examples/smoke_test.py`; a full-screen example driving
+a 46-assertion editor suite is `notepad/smoke_np.py`. The four ways to observe
+the guest:
 
 1. **Console text** — assert on `cmd(...)` / `send_expect(...)` output directly.
-2. **Screen** — feed captured output through `vt100.VT100` for full-screen
-   (editor) programs and assert on `render()`, a row, cursor, or `hl_cols`.
-3. **Memory** — `mem(addr, n)` / `regs()` to check internal state at a breakpoint.
+2. **Screen** — drive with `enable_dsr` + `run_until_quiet` and feed the captured
+   output through `vt100.VT100` for full-screen (editor) programs; assert on
+   `render()`, a row, cursor (`row`/`col`), or `hl_cols`. See "Driving full-screen
+   programs".
+3. **Memory** — `mem(addr, n)` / `regs()` to check internal state at a breakpoint
+   (mid-session reads use `^E`; only on a soon-discarded instance).
 4. **Disk round-trip** — `wfile(...)` then read the host file and compare bytes
    (strip the `0x1A` EOF padding for text files).
 
 Start each run from a pristine disk copy so tests can't contaminate each other
-(the examples copy a fresh image per run via `examples/_common.py`). End a suite
-by printing `N passed, M failed` and exiting non-zero on failure so it composes
-with `&&`/CI.
+(copy a fresh image per run). On any failure or crash, return the simulator to
+`sim>` and quit it so no `altair8800` processes linger — `AltairSim.quit()` does
+this (and force-kills on fallback); call it from a `try/finally` (or use the
+`with` context manager). End a suite by printing `N passed, M failed` and exiting
+non-zero on failure so it composes with `&&`/CI.
 
 ---
 
