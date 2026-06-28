@@ -1,0 +1,87 @@
+#!/usr/bin/env expect
+#
+# boot_cpm.exp - Boot CP/M on the Altair8800 simulator, then quit cleanly.
+#
+# Flow:
+#   1. cd to the mkcpm directory (so the DSK paths in altair8800.ini resolve)
+#      and launch the simulator with that ini, which boots CP/M from dsk0.
+#   2. Wait for the CP/M "A0>" prompt.
+#   3. Send ^E (0x05) to escape back to the simulator's "sim>" prompt.
+#   4. Send "Q" to quit the simulator.
+#
+# Usage:
+#   ./boot_cpm.exp
+#
+# Override paths with env vars if needed:
+#   SIM     - path to the altair8800 binary
+#   MKCPM   - directory containing altair8800.ini and the DSK images
+#   INI     - ini filename (relative to MKCPM)
+
+set timeout 30
+
+# This repo lives under AltairGit/, alongside cpm22/.
+set here [file dirname [file normalize [info script]]]
+
+# Simulator binary: $SIM if set, else "altair8800" on PATH.
+set sim [expr {[info exists env(SIM)] ? $env(SIM) : "altair8800"}]
+if {[file tail $sim] eq $sim} {
+    set found [auto_execok $sim]
+    if {$found ne ""} { set sim [lindex $found 0] }
+}
+set mkcpm [expr {[info exists env(MKCPM)] ? $env(MKCPM) : "$here/../cpm22/mkcpm"}]
+set ini   [expr {[info exists env(INI)]   ? $env(INI)   : "altair8800.ini"}]
+
+if {![file executable $sim]} {
+    puts stderr "error: altair8800 not found. Put it on PATH or set SIM=/path."
+    exit 1
+}
+if {![file isdirectory $mkcpm]} {
+    puts stderr "error: mkcpm directory not found: $mkcpm"
+    exit 1
+}
+if {![file exists "$mkcpm/$ini"]} {
+    puts stderr "error: ini file not found: $mkcpm/$ini"
+    exit 1
+}
+
+# Run from the mkcpm dir so the relative DSK paths in the ini resolve.
+cd $mkcpm
+spawn $sim $ini
+
+# 1) Wait for the CP/M prompt produced after booting dsk0.
+expect {
+    -re {A0>\s*$} {
+        # CP/M is up.
+    }
+    timeout {
+        puts stderr "error: timed out waiting for CP/M A0> prompt"
+        exit 1
+    }
+    eof {
+        puts stderr "error: simulator exited before reaching CP/M"
+        exit 1
+    }
+}
+
+# 2) Send ^E to break out of the running machine back to the sim> prompt.
+send "\x05"
+
+expect {
+    -re {sim>\s*$} {
+        # Back at the simulator prompt.
+    }
+    timeout {
+        puts stderr "error: timed out waiting for sim> prompt after ^E"
+        exit 1
+    }
+    eof {
+        puts stderr "error: simulator exited unexpectedly after ^E"
+        exit 1
+    }
+}
+
+# 3) Quit the simulator.
+send "Q\r"
+
+expect eof
+exit 0

@@ -1,0 +1,54 @@
+#!/usr/bin/env expect
+#
+# control.exp - Drive the Altair8800 simulator interactively.
+#
+# Launches the simulator, waits for the "sim>" prompt, then sends each
+# command passed as an argument (default: "Q" to quit). Each command is
+# sent only after a "sim>" prompt is seen.
+#
+# Usage:
+#   ./control.exp                  ;# launch, wait for simh>, send Q (quit)
+#   ./control.exp "SHOW VERSION" Q ;# run a command, then quit
+#
+# Override the simulator path with the SIM env var if needed.
+
+set timeout 15
+
+# Simulator binary: $SIM if set, else "altair8800" found on PATH.
+set sim [expr {[info exists env(SIM)] ? $env(SIM) : "altair8800"}]
+if {[file tail $sim] eq $sim} {
+    set found [auto_execok $sim]
+    if {$found ne ""} { set sim [lindex $found 0] }
+}
+if {![file executable $sim]} {
+    puts stderr "error: altair8800 not found. Put it on PATH or set SIM=/path."
+    exit 1
+}
+
+# Commands to send; default to a single "Q" (quit).
+set cmds $argv
+if {[llength $cmds] == 0} {
+    set cmds [list Q]
+}
+
+spawn $sim
+
+foreach cmd $cmds {
+    expect {
+        -re {sim>\s*$} {
+            send "$cmd\r"
+        }
+        timeout {
+            puts stderr "error: timed out waiting for sim> prompt"
+            exit 1
+        }
+        eof {
+            puts stderr "error: simulator exited before prompt"
+            exit 1
+        }
+    }
+}
+
+# Let the simulator finish (e.g. print "Goodbye" after Q).
+expect eof
+exit 0

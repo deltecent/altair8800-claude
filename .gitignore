@@ -1,0 +1,9 @@
+# Python venv (recreate with ./setup.sh)
+simdrive/.venv/
+__pycache__/
+*.pyc
+
+# Example/work artifacts and disk copies
+simdrive/examples/_work/
+*.DSK
+*.BAK

@@ -1,0 +1,9 @@
+#!/bin/sh
+# run — execute a simdrive script with the bundled venv interpreter.
+#
+#   ./run myscript.py [args...]
+#
+# Equivalent to:  simdrive/.venv/bin/python myscript.py
+# Keeps simdrive.py / vt100.py importable by adding this dir to PYTHONPATH.
+here=$(cd "$(dirname "$0")" && pwd)
+PYTHONPATH="$here${PYTHONPATH:+:$PYTHONPATH}" exec "$here/.venv/bin/python" "$@"
