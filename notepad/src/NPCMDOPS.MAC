@@ -1,0 +1,51 @@
+;============================================================
+; FILE:    VICMDOPS.MAC
+; PROJECT: VIEDIT (viedit2/)
+; MODULE:  operators d c y -- linewise + charwise + insert/replace handlers
+;------------------------------------------------------------
+; Split out of VICMD.MAC -- see DESIGN.md / build_vi.py link order.
+;============================================================
+        INCLUDE NP.INC
+        PUBLIC GOTOPOS
+        EXTRN   GBADVN, GBBAKN, GBCSOF
+        EXTRN   GPTGT
+        CSEG
+;============================================================
+; Operators: d / c / y followed by a motion (or a doubled key = linewise).
+;   PENDOP holds the operator char until the next key arrives here.
+;============================================================
+GOTOPOS:
+        SHLD    GPTGT
+        CALL    GBCSOF          ; HL = cursor byte offset
+        XCHG                    ; DE = current
+        LHLD    GPTGT           ; HL = target
+        MOV     A,L             ; BC = target - current  (signed)
+        SUB     E
+        MOV     C,A
+        MOV     A,H
+        SBB     D
+        MOV     B,A
+        ORA     C
+        RZ                      ; already at target
+        MOV     A,B
+        ORA     A
+        JM      GP_BACK         ; target < current -> move left
+        JMP     GBADVN          ; BC = forward distance
+GP_BACK:
+        ; distance = current - target
+        CALL    GBCSOF          ; HL = cursor byte offset
+        XCHG                    ; DE = current
+        LHLD    GPTGT           ; HL = target
+        MOV     A,E
+        SUB     L
+        MOV     C,A
+        MOV     A,D
+        SBB     H
+        MOV     B,A             ; BC = current - target
+        JMP     GBBAKN
+
+;------------------------------------------------------------
+; p - put after.  Linewise: open a line below and insert.  Charwise: insert
+;     after the cursor char.
+;------------------------------------------------------------
+        END

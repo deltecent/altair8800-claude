@@ -1,0 +1,167 @@
+======================================================================
+                    NOTEPAD - A Simple Text Editor
+                          for CP/M 2.2
+======================================================================
+
+NOTEPAD is a full-screen text editor for CP/M. Use it to write and
+change plain-text files: letters, notes, lists, or source code.
+
+Unlike vi, NOTEPAD has no modes. Whatever you type goes straight into
+the text where the cursor is. Editing commands (delete a line, page
+up, save, quit, and so on) are Ctrl-key combinations. The bottom of
+the screen always shows a two-line reminder of those keys, so you do
+not have to memorize them.
+
+In this guide, "^X" means hold down the Ctrl key and press X.
+
+
+----------------------------------------------------------------------
+STARTING NOTEPAD
+----------------------------------------------------------------------
+
+At the CP/M prompt, type NOTEPAD followed by a file name:
+
+    A>NOTEPAD LETTER.TXT     Edit (or create) the file LETTER.TXT
+    A>NOTEPAD                Start with an empty, unnamed buffer
+
+If the file does not exist yet, NOTEPAD starts empty and remembers the
+name for when you save. If you start with no name, NOTEPAD asks you
+for one the first time you save.
+
+
+----------------------------------------------------------------------
+THE SCREEN
+----------------------------------------------------------------------
+
+The top part of the screen is your text. A blinking cursor shows where
+the next character you type will go.
+
+The bottom three lines are a fixed status area that never scrolls:
+
+    --------------------------------------------------------------
+    ^G=Del Char  ^A=Insert Above  ^B=Insert Below  ^D=Del Line ...
+    ^O=Home  ^E=End  ^R=PgUp  ^C=PgDn  ^X=Save&Exit  ^Q=Quit
+    LETTER.TXT   12 lines, 480 bytes
+
+The last line shows the file name, whether it is read-only, and the
+current size. Brief messages (such as prompts) also appear there.
+
+
+----------------------------------------------------------------------
+TYPING AND MOVING
+----------------------------------------------------------------------
+
+Just type. Letters, numbers, and punctuation are inserted at the
+cursor. Press Tab to insert a tab. Press Enter to break the line in
+two at the cursor (this is how you start a new line or paragraph).
+
+Move the cursor with the arrow keys:
+
+    Left / Right arrow   Move one character
+    Up / Down arrow      Move one line
+
+    ^O   Jump to the start of the line (Home)
+    ^E   Jump to the end of the line (End)
+    ^R   Page up
+    ^C   Page down
+
+Moving up, down, or to the end of a line places the cursor just past
+the last character so you can append text there.
+
+If your keyboard has dedicated Home, End, Page Up, and Page Down keys,
+you can use them instead of ^O, ^E, ^R, and ^C. The Delete key works
+the same as ^G (delete the character under the cursor).
+
+
+----------------------------------------------------------------------
+DELETING TEXT
+----------------------------------------------------------------------
+
+    Backspace   Delete the character to the LEFT of the cursor.
+    DEL         Same as Backspace.
+    ^G          Delete the character UNDER the cursor.
+
+At the start of a line, Backspace joins it to the previous line. At
+the end of a line, ^G pulls the next line up.
+
+
+----------------------------------------------------------------------
+WORKING WITH WHOLE LINES
+----------------------------------------------------------------------
+
+    ^A   Insert a blank line ABOVE the current line
+    ^B   Insert a blank line BELOW the current line
+    ^D   Delete the whole current line
+    ^U   Undo the last ^A, ^B, or ^D
+
+The cursor moves onto the new line after ^A or ^B. Undo (^U) is a
+single level: it reverses only the most recent line insert or delete.
+
+
+----------------------------------------------------------------------
+REDRAWING THE SCREEN
+----------------------------------------------------------------------
+
+If the display ever looks garbled (for example, after line noise on a
+serial connection), press ^L to clear and redraw the screen. Your text
+is not affected.
+
+
+----------------------------------------------------------------------
+SAVING AND QUITTING
+----------------------------------------------------------------------
+
+    ^X   Save your work and exit.
+
+If the buffer has no name yet, NOTEPAD prompts for one. Type a file
+name and press Enter; press Enter on an empty name to cancel.
+
+    ^Q   Quit.
+
+If you have not changed anything, ^Q exits immediately. If you have
+unsaved changes, NOTEPAD asks what to do:
+
+    Y   Quit WITHOUT saving (your changes are thrown away)
+    S   Save your changes and quit
+    Any other key   Cancel and keep editing
+
+When in doubt, press S to keep your work.
+
+
+----------------------------------------------------------------------
+QUICK KEY REFERENCE
+----------------------------------------------------------------------
+
+    Type           Insert text at the cursor
+    Enter          Split the line / start a new line
+    Tab            Insert a tab
+    Backspace/DEL  Delete the character to the left
+    Arrows         Move the cursor
+
+    ^G   Delete the character under the cursor
+    ^O   Home (start of line)        ^E   End of line
+    ^R   Page up                     ^C   Page down
+    ^A   Insert blank line above     ^B   Insert blank line below
+    ^D   Delete current line         ^U   Undo last line change
+    ^L   Redraw the screen
+    ^X   Save and exit               ^Q   Quit (asks before losing work)
+
+
+----------------------------------------------------------------------
+NOTES AND LIMITS
+----------------------------------------------------------------------
+
+  - NOTEPAD holds the whole file in memory, so editing is fast, but
+    very large files may not fit. A file too big to load is refused
+    rather than partly opened. The limit is roughly 24 KB on a 56K
+    CP/M system.
+
+  - Lines can be up to about 255 characters long.
+
+  - Undo is a single level and covers only line inserts and deletes
+    (^A, ^B, ^D), not ordinary typing.
+
+  - NOTEPAD edits one file at a time and needs a VT100-compatible
+    terminal for its screen control.
+
+======================================================================

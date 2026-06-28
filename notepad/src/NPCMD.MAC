@@ -1,0 +1,237 @@
+;============================================================
+; FILE:    VICMD.MAC
+; PROJECT: VIEDIT (viedit2/)
+; MODULE:  Command-mode + insert-mode key handlers (Phase 4 starter).
+;------------------------------------------------------------
+; Entry points (called by VI.MAC's main loop with B=KT_xxx, C=char/action):
+;   VICMD  -- command mode dispatch
+;   VIINS  -- insert mode handler
+;
+; Motions are wired through the boundary-transparent buffer/window primitives
+; (GBMVLT/RT/UP/DN, GBPGDN/UP, GBGOTOL).  This is the starter set; the full
+; VECMD port (operators, yank/put, undo, f/F/t/T, %, search) follows.
+;============================================================
+        INCLUDE NP.INC
+
+        PUBLIC DDLINES
+        PUBLIC VC_PGDN, VC_PGUP
+
+        EXTRN   GBMVRT, GBMLNS
+        EXTRN   GBGOTOL, CURCOL, CURLN, CURWLN
+        EXTRN   GBLDHW, GBSTHW
+        EXTRN   NEDIT, NEDITM
+        EXTRN   DDLCNT
+        EXTRN   GCLR
+        EXTRN   PGREQ
+        EXTRN  PGSDLT, PGSVCO, PGSVLN, PGTOP, PKRTF
+        EXTRN   UBEGD, UDEL1, UNDOBP
+        EXTRN   UNDOLEN
+        EXTRN   YBUFP, YLEN
+        EXTRN   YTYP
+
+        CSEG
+
+;============================================================
+; VICMD - command-mode dispatch.  B = key type, C = char/action.
+;============================================================
+VC_PGDN:
+        ; save the cursor (line+col) so we can undo the probe if we can't scroll
+        CALL    CURLN
+        SHLD    PGSVLN
+        CALL    CURCOL
+        MOV     A,L
+        STA     PGSVCO
+        CALL    ABSTOP          ; HL = abs top line
+        SHLD    PGTOP
+        ; probe one line past the bottom row (abs top + NEDIT)
+        LDA     NEDIT
+        MOV     E,A
+        MVI     D,0
+        DAD     D               ; HL = abs top + NEDIT
+        SHLD    PGREQ
+        CALL    GBGOTOL
+        CALL    CURLN           ; HL = line actually reached
+        XCHG
+        LHLD    PGREQ
+        MOV     A,L
+        CMP     E
+        JNZ     VPD_NOSC        ; clamped short -> last line visible -> no scroll
+        MOV     A,H
+        CMP     D
+        JNZ     VPD_NOSC
+        ; scroll: new top = abs top + (NEDIT-2); cursor lands there, at row 0
+        LHLD    PGTOP
+        LDA     NEDIT
+        SUI     2
+        MOV     E,A
+        MVI     D,0
+        DAD     D
+        CALL    GBGOTOL
+        ; TOPLN = winline (cursor at the top row)
+        CALL    CURWLN
+        MVI     A,BD_TOPLN
+        CALL    GBSTHW
+        CALL    GCLR
+        ; scroll the terminal from old top (PGTOP) to new top (NEDIT-2 lines of
+        ; overlap stay on screen); VADJ then sees the cursor already on the new
+        ; view (delta 0) and leaves SCRL1 alone.
+        JMP     PGSDLT          ; SCRDELTA from PGTOP (tail)
+VPD_NOSC:
+        CALL    PGREST          ; undo the probe move; leave the screen alone
+        JMP     GCLR
+VC_PGUP:
+        ; if abs top is 0 we are at the first file line -> no-op
+        CALL    ABSTOP          ; HL = abs top line
+        MOV     A,H
+        ORA     L
+        JZ      VPU_NOSC
+        SHLD    PGTOP           ; remember old top for the scroll delta
+        ; new top abs = max(0, abs top - (NEDIT-2))
+        LDA     NEDIT
+        SUI     2
+        MOV     C,A
+        MOV     A,L
+        SUB     C
+        MOV     L,A
+        MOV     A,H
+        SBI     0               ; H = H - borrow (16-bit subtract of C from HL)
+        MOV     H,A
+        JNC     VPU_OK
+        LXI     H,0
+VPU_OK:
+        ; cursor target = new top abs + (NEDIT-1)  (bottom row); clamps at EOF
+        LDA     NEDITM
+        MOV     E,A
+        MVI     D,0
+        DAD     D
+        CALL    GBGOTOL
+        ; TOPLN = winline - (NEDIT-1), clamped >= 0
+        CALL    CURWLN          ; HL = winline
+        LDA     NEDITM
+        MOV     C,A
+        MOV     A,L
+        SUB     C
+        MOV     L,A
+        MOV     A,H
+        SBI     0               ; H = H - borrow (16-bit subtract of C from HL)
+        MOV     H,A
+        JNC     VPU_T
+        LXI     H,0
+VPU_T:
+        MVI     A,BD_TOPLN
+        CALL    GBSTHW
+        CALL    GCLR
+        ; scroll up from old top (PGTOP) to the new top instead of repainting
+        JMP     PGSDLT          ; SCRDELTA from PGTOP (tail)
+VPU_NOSC:
+        JMP     GCLR            ; cursor never moved; nothing to restore
+;------------------------------------------------------------
+; PGREST - restore the cursor to (PGSVLN, PGSVCO) after a ^F probe that did not
+; scroll.  Line-based.
+;------------------------------------------------------------
+; ABSTOP -> HL = absolute top-of-window line.  RAM-only: nothing is spilled, so
+; the window top IS the absolute top line (BD_TOPLN).
+ABSTOP:
+        MVI     A,BD_TOPLN
+        JMP     GBLDHW
+PGREST:
+        LHLD    PGSVLN
+        CALL    GBGOTOL
+        LDA     PGSVCO
+        ORA     A
+        RZ
+        MOV     B,A
+PGR_LP:
+        CALL    GBMVRT
+        DCR     B
+        JNZ     PGR_LP
+        RET
+; ^D / ^U - vim half-page scroll.  Unlike a plain cursor move, the WINDOW
+; always scrolls by NEDIT/2 lines (clamped at the file ends), carrying the
+; cursor with it so it keeps its screen row.  Near a file end the window scrolls
+; as far as it can while the cursor still moves the full half page (so it ends
+; nearer that end) -- matching vim.  TOPLN is set explicitly, then SCRDELTA
+; turns the old->new top move into a terminal scroll (the cursor is already on
+; the new view, so the main-loop VADJ sees delta 0 and leaves SCRL1 alone).
+DDLINES:
+        MOV     A,B
+        STA     DDLCNT
+        CALL    GBMLNS          ; to the start of the first line
+        CALL    UBEGD           ; one record for ALL the deleted lines
+DDL_LINE:
+        CALL    PKRTF           ; A = byte right of cursor; Z if EOF
+        JZ      DDL_DONE        ; EOB -> fewer lines than requested
+        CPI     LF
+        JZ      DDL_LF
+        CALL    UDEL1           ; record + delete a content byte
+        JMP     DDL_LINE
+DDL_LF:
+        CALL    UDEL1           ; delete the terminating LF
+        LDA     DDLCNT
+        DCR     A
+        STA     DDLCNT
+        JNZ     DDL_LINE
+DDL_DONE:
+        JMP     UNDO2YANK       ; build the linewise yank from the undo buffer
+
+;------------------------------------------------------------
+; UNDO2YANK - copy the just-deleted bytes (UNDOBUF[0..UNDOLEN)) into YBUF as a
+; linewise yank, then YLINEFIX.
+;------------------------------------------------------------
+UNDO2YANK:
+        LHLD    UNDOLEN
+        SHLD    YLEN
+        MOV     B,H
+        MOV     C,L
+        LHLD    UNDOBP
+        PUSH    H
+        LHLD    YBUFP
+        XCHG
+        POP     H
+UY_LP:
+        MOV     A,B
+        ORA     C
+        JZ      YLINEFIX
+        MOV     A,M
+        STAX    D
+        INX     H
+        INX     D
+        DCX     B
+        JMP     UY_LP
+
+;------------------------------------------------------------
+; YLINEFIX - mark YBUF as YT_LINE and, if the yanked block does not end in LF
+; (a last-line delete/yank), append a synthetic CR,LF so `p` makes whole lines.
+;------------------------------------------------------------
+YLINEFIX:
+        MVI     A,1
+        STA     YTYP            ; YT_LINE
+        LHLD    YLEN
+        MOV     A,H
+        ORA     L
+        RZ                      ; nothing yanked
+        DCX     H
+        PUSH    H
+        LHLD    YBUFP
+        XCHG
+        POP     H
+        DAD     D               ; YBUF + YLEN - 1
+        MOV     A,M
+        CPI     LF
+        RZ                      ; already ends with LF
+        INX     H               ; YBUF + YLEN
+        MVI     M,CR
+        INX     H
+        MVI     M,LF
+        LHLD    YLEN
+        INX     H
+        INX     H
+        SHLD    YLEN
+        RET
+
+;------------------------------------------------------------
+; YANKLNS - yank B lines (linewise) into YBUF without deleting; cursor restored.
+; Reads the lines read-only from R2 (after seating the cursor at the line
+; start), so the buffer is never modified.  B >= 1.
+;------------------------------------------------------------
+        END

@@ -1,0 +1,57 @@
+;============================================================
+; FILE:    VICMDDAT.MAC
+; PROJECT: VIEDIT (viedit2/)
+; MODULE:  VICMD data: vars, messages, CMDTAB/ACTTAB dispatch tables, BLDTS
+;------------------------------------------------------------
+; Split out of VICMD.MAC -- see DESIGN.md / build_vi.py link order.
+;============================================================
+        INCLUDE NP.INC
+        PUBLIC BLDTS, DDLCNT
+        PUBLIC ENOUNDO, ERDONLY
+        PUBLIC GPTGT, GSIZMSG
+        PUBLIC MARKS
+        PUBLIC MKANY, MKDLT, MKSHT
+        PUBLIC PGREQ
+        PUBLIC PGSVCO, PGSVLN, PGTOP
+        PUBLIC REDSAV
+        PUBLIC SVERR, SVWRTG, SVWRTN, UB
+        PUBLIC UINSCNT, UNDOBP, UNDOLEN, UNDOPOS, UNDOTYP
+        PUBLIC UWP, VADVCO, VADVN
+        PUBLIC YBUFP, YLEN
+        PUBLIC YTYP
+        CSEG
+        CSEG
+PGTOP:  DW      0               ; ^F/^B: abs top-of-window line
+PGREQ:  DW      0               ; ^F: probed line (one past the bottom row)
+PGSVLN: DW      0               ; ^F: saved cursor line for the no-scroll restore
+PGSVCO: DB      0               ; ^F: saved cursor column for the no-scroll restore
+VADVCO: DB      0               ; VADVG: display-column accumulator (survives calls)
+VADVN:  DB      0               ; VADVG: content bytes to bulk-advance the cursor
+UNDOBP: DW      0               ; -> UNDOBUF (past image, out of the .COM)
+YBUFP:  DW      0               ; -> YBUF (past image, out of the .COM)
+UNDOTYP:DB      0               ; UT_NONE / UT_INS / UT_DEL
+UNDOPOS:DW      0               ; undo: offset to restore at
+UNDOLEN:DW      0               ; undo: UNDOBUF length (deleted bytes)
+UINSCNT:DW      0               ; undo: inserted byte count
+UWP:    DW      0               ; undo: UNDOBUF write pointer
+REDSAV: DW      0               ; u / . : total line count before the edit
+UB:     DB      0               ; undo: byte being recorded
+DDLCNT: DB      0               ; linewise delete/yank: remaining line count
+YTYP:   DB      0               ; yank type: 0 = charwise, 1 = linewise
+YLEN:   DW      0               ; yank length
+GPTGT:  DW      0               ; GOTOPOS target offset
+SVERR:  DB      0               ; last save error flag
+MARKS:  DW      0FFFFH,0FFFFH,0FFFFH,0FFFFH,0FFFFH,0FFFFH,0FFFFH,0FFFFH
+        DW      0FFFFH,0FFFFH,0FFFFH,0FFFFH,0FFFFH,0FFFFH,0FFFFH,0FFFFH
+        DW      0FFFFH,0FFFFH,0FFFFH,0FFFFH,0FFFFH,0FFFFH,0FFFFH,0FFFFH
+        DW      0FFFFH,0FFFFH   ; marks a..z: cursor offset, 0FFFFH=unset
+MKANY:  DB      0               ; 1 once any mark is set (adjust fast-out)
+MKDLT:  DB      0               ; MKSH: shift delta (+1 / 0FFH)
+MKSHT:  DW      0               ; MKSH: threshold offset
+GSIZMSG:DB      ', ',NUL
+ERDONLY:DB      'File is read only',NUL
+ENOUNDO:DB      'Nothing to undo',NUL
+SVWRTG: DB      'writing ',NUL   ; save status: pre-write
+SVWRTN: DB      ' written',NUL   ; save status: post-write
+        INCLUDE NPBLD.INC       ; BLDTS: build timestamp (regenerated each build)
+        END
