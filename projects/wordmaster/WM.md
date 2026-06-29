@@ -252,6 +252,67 @@ remaining right-half text into `OUTFCB` in order, so `name.$$$` ends up holding
 the complete edited file as one sequential stream — then the renames swap it
 into place.
 
+### How it knows which file a record is in
+
+With text scattered across `OUTFCB`, the original, and `WMBACKUP$$$`, how does
+WordMaster know where any given record lives?  It never searches — it tracks it
+with a few counters kept in lockstep with the cursor:
+
+* **By construction**, `WMBACKUP$$$` only ever receives records that `PAGEIN`
+  pushes there — *edited* text displaced off the right of the window.  Pristine
+  text is never copied anywhere; it stays in the original.  So the file's
+  contents are known without ever inspecting it.
+* **Two ready-flags** say whether each right-side file still has data: `BAKRDY`
+  for `WMBACKUP$$$` and the source-ready flag (`005B`) for the original.  `RDIN`
+  reads them in a fixed order — backup first, original second — so freshly
+  displaced edits nearest the cursor are consumed before the untouched tail.
+* **Three record marks** — `OUTREC`, `SRCREC`, `BAKREC` — pin each file's
+  read/write head to a spot in the document.  `UPDMARK` recomputes them after
+  every gap move, turning the live buffer pointers into document record numbers
+  (`PTRREC` / `RECBASE`).
+
+So when `PAGEIN` pushes a sector out it computes that sector's document record
+and compares it to the marks: still aligned with `SRCREC` means pristine (just
+rewind the original's read pointer), otherwise it has diverged and is written to
+`WMBACKUP$$$`.  The read path runs the same comparison in reverse.  The marks
+*are* the index — reading the wrong file is impossible because they move with the
+cursor on every edit.
+
+### Records vs. lines
+
+A common stumbling block: those 128-byte records have **nothing to do with lines
+of text**.  A record is purely the unit CP/M transfers to and from disk.
+WordMaster's *text* is a flat stream of bytes with a carriage-return + line-feed
+(`0DH,0AH`) between lines and a `^Z` (`1AH`) at the very end.  A 128-byte cut
+falls wherever 128 bytes happen to land — cheerfully in the middle of a line, a
+word, or even between a CR and its LF:
+
+```
+on disk (128-byte records):  | ..s is a lin | e of text CR LF Anoth | er line CR LF.. |
+in the gap buffer (joined):    ..s is a line of text CR LF Another line CR LF..
+                                  \________ one line ________/ \____ next ____/
+```
+
+When records are read in, `CLNSEC` masks each byte's high bit and stops at the
+`^Z`, and the bytes are dropped into the gap buffer **right after the previous
+record's bytes**.  The record boundaries simply vanish — the buffer is one
+seamless byte stream.
+
+Lines are then found *on the fly*, never stored as such: there is no line table
+and no line-length limit.  To move or count lines WordMaster just scans the byte
+stream for the LF (`0AH`) — `GOLINE` counts newlines with `NLFWD`/`NLBACK`, the
+display measures each line with the column tracker, and pressing Enter inserts a
+fresh `CR,LF` pair (`PUTCRLF`).
+
+**A line that straddles a record boundary therefore needs no special handling at
+all.**  By the time anything looks at the text the records have already been
+concatenated in the buffer, so the boundary it crossed no longer exists — a
+single line can span 2, 20, or 200 records with no notion of "continuation."
+This decoupling is also why the record counters work regardless of content:
+records are a fixed 128 bytes, lines are whatever length you like, and the two
+are tracked independently (the final short record is just `^Z`-padded by
+`STAGSEC` so the byte stream ends cleanly mid-record).
+
 ### Tuning to memory size
 
 At startup `INIT` scales the paging behaviour to the machine (see the block
