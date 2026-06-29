@@ -119,6 +119,10 @@ Named so far (all in `wm_map.py`, verified by access-site analysis):
   `PGMARGN`) — ties cursor movement / whole-file search to disk paging
 - **MEASURE snapshot vars**: `BOTROWS` `WINBOT` `WINAFT` `LINTOP` `CURSPOS`
   `MCROW`/`MCROWP` (roles in the `MEASURE` comment)
+- **16-bit / memory library**: `POPRET` (the universal PUSH-B/D/H epilogue),
+  `MEMCPY`/`MEMCPYR` `CKCOPY` `NEGHL`/`NEGBC` `SUBHD`/`SUBDH` `SPANBC`
+  `SUBCLP`/`SUBCLP2` `LDPAIR`/`LDPAIR2`; pointer-array mechanics `PRSPAN`
+  `AFTLEN` `BUFSUM` `NEXTPR` `HOLEUP`/`HOLEDN`; `BAKEXT`/`CPYBAK`/`CPYTYP`
 - **Residual flags / record marks**: `SCRGATE` `LPONCE`; disk record marks
   `OUTREC` `SRCREC` `BAKREC`; scratch paging counts `PGSCALE` `PGSCAL2`.
   `269D`/`26A4`/`26A6` are vestigial (always 0 — noted at `L269D`)

@@ -384,6 +384,30 @@ LABELS = {
     0x0FD4: 'RFDCX',    # REFRESH overlap entry: DCX H; INX B; then re-read L269D
     0x032B: 'SKIPB8',   # byte the dead 'LDA' at 0FD3 reads -- an LDA-skip artifact
     0x019F: 'PFNOLD',   # arg for the old-CP/M (CPMNEW=0) parse path; effectively unused
+    # --- 16-bit arithmetic / memory-copy library (see POPRET block comment) -
+    0x1FCC: 'POPRET',   # restore B/D/H and RET -- the universal PUSH B/D/H epilogue
+    0x1F0C: 'MEMCPY',   # copy BC bytes [HL]->[DE] forward (no-op advance if HL==DE)
+    0x1F2E: 'MEMCPYR',  # copy BC bytes [HL]->[DE] backward (for overlapping up-moves)
+    0x1F56: 'CKCOPY',   # copy-length sanity check ('COPY ERR' if absurd)
+    0x1F67: 'NEGHL',    # HL := -HL
+    0x1F71: 'NEGBC',    # BC := -BC
+    0x1F7C: 'SUBHD',    # HL := HL - DE
+    0x1F7B: 'SUBDH',    # HL := DE - HL
+    0x1F85: 'SPANBC',   # BC := HL - DE (HL kept; Z if zero)
+    0x1F91: 'LDPAIR',   # DE := word@HL, then HL := word@HL+2 (load a base/limit pair)
+    0x1F8F: 'LDPAIR2',  # LDPAIR starting two bytes back (pair ending at HL)
+    0x1FAB: 'SUBCLP',   # HL := max(0, HL-DE); CY if positive
+    0x1FBD: 'SUBCLP2',  # HL := max(0, DE-HL); CY if positive
+    0x1F53: 'BAKEXT',   # the 'BAK' file-type string (for the .BAK rename)
+    0x1F06: 'CPYBAK',   # copy the 'BAK' extension to the FCB type at DE
+    0x1F09: 'CPYTYP',   # copy a 3-byte file type from [HL] to [DE]
+    # --- buffer pointer-array mechanics (the gap/region pointers) -----------
+    0x1EFB: 'PRSPAN',   # BC := span (next-ptr - this-ptr) of the pointer pair at HL
+    0x1EF8: 'AFTLEN',   # BC := after-cursor text length (GAPEND..TXTEND); HL=&GAPEND
+    0x1E95: 'BUFSUM',   # DE := sum of every region span (total bytes in use)
+    0x1EAC: 'NEXTPR',   # advance HL to the next pointer pair; CY past the array end
+    0x1EBC: 'HOLEUP',   # slide one region up (MEMCPY) to grow the gap (PUTHOLE)
+    0x1ED8: 'HOLEDN',   # slide one region down (MEMCPYR) to grow the gap (PUTHOLE)
 }
 
 LINE_COMMENTS = {}
@@ -816,6 +840,21 @@ BLOCK_COMMENTS = {
              "direction while PGNEED reports the active edge (TXTBEG backward,\n"
              "GAPEND forward) is still within PGMARGN (PGMARGN*256 bytes, read as\n"
              "the word at L272F) of the buffer end."),
+
+    # === 16-bit arithmetic / memory library =================================
+    0x1FCC: ("POPRET -- restore B, D and H from the stack and RET.  It is the shared\n"
+             "epilogue for the program's PUSH B/PUSH D/PUSH H prologue, reached by\n"
+             "the many 'JMP POPRET' that end a register-saving routine.\n"
+             "Nearby is the 16-bit helper library the whole editor leans on:\n"
+             "  MEMCPY / MEMCPYR  copy BC bytes [HL]->[DE] forward / backward\n"
+             "  CKCOPY            copy-length sanity guard ('COPY ERR')\n"
+             "  NEGHL / NEGBC     negate HL / BC\n"
+             "  SUBHD / SUBDH     HL := HL-DE / DE-HL ;  SPANBC: BC := HL-DE\n"
+             "  SUBCLP / SUBCLP2  clamped subtraction (max with 0)\n"
+             "  LDPAIR / LDPAIR2  load a (base,limit) pointer pair into DE,HL\n"
+             "  CMP16 / LDHLI / ADDAHL  (named earlier)\n"
+             "and the gap pointer-array mechanics PRSPAN/AFTLEN/BUFSUM/NEXTPR plus\n"
+             "HOLEUP/HOLEDN (the region slides PUTHOLE uses to relocate the gap)."),
 }
 
 # Instruction addresses whose MVI A,/CPI immediate is a NUMBER, not a console
