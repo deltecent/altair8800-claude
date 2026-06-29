@@ -447,6 +447,92 @@ LABELS = {
     0x2005: 'CLSBAK',   # CLOSEC on BAKFCB
     0x2022: 'KILLBAK',  # close then delete the WMBACKUP$$$ file (BAKFCB)
     0x2034: 'DELRST',   # delete the FCB's file, then ZERORR (prep a fresh file)
+    # --- remaining helper subroutines (CALL targets) -----------------------
+    0x0655: 'NOBACK',   # abort the command if DIRFLG is backward; A preserved
+    0x067C: 'SKIPEOL',  # ';' command: skip the rest of the command line (to CR)
+    0x0754: 'MVLLOOP',  # loop GOLINE + SCRLST until the line count runs out
+    0x0751: 'MVLINES',  # set CMDCNT=HL, then move that many lines (MVLLOOP)
+    0x074E: 'MVLINED',  # set DIRFLG=A and CMDCNT=HL, then move lines
+    0x074B: 'MVLMAX',   # move to the far end (DIRFLG=FF, count=FFFF)
+    0x0761: 'MVL1',     # move one line forward, preserving CMDCNT
+    0x0771: 'SETBWD',   # set up a backward move (DIRFLG=FF), then MVLINED
+    0x077E: 'SETC1',    # CMDCNT=1, forward (DIRFLG=0)
+    0x0781: 'SETC0',    # CMDCNT=HL, forward (DIRFLG=0)
+    0x0782: 'SETCNT',   # CMDCNT=HL, DIRFLG=A, clear L271E
+    0x0796: 'SHOWLN',   # display the current line ('T' / scroll helper)
+    0x07AD: 'CONOUT2',  # output the char in A to the console twice
+    0x07BB: 'TYPRNG0',  # clear the count, then TYPERNG
+    0x07BE: 'TYPERNG',  # type the buffer range DE..HL to the console
+    0x0870: 'SKIPCMD',  # skip over one command in a loop / macro body
+    0x0904: 'TURKEY',   # print ' TURKEY ' (the ^Z easter egg)
+    0x095B: 'PUTSKC',   # store a search-key char, then test for a terminator
+    0x095E: 'ISTERM',   # Z if A terminates a search string (^Z or ESC)
+    0x09F3: 'CPYNAM0',  # advance, then copy a name field
+    0x09F4: 'CPYNAME',  # copy a filename field into the FCB (GETFNC chars)
+    0x0A1D: 'ISFNSEP',  # Z if A is a filename delimiter (. : * ? or space)
+    0x0AFF: 'SETGAPB',  # commit a new GAPBEG (store + UPDMARK)
+    0x0B43: 'BSGAP',    # erase one char on screen (BSCHAR) and commit GAPBEG
+    0x0B85: 'LINEBEG',  # find the buffer start of the current line (scan back to LF)
+    0x0BA2: 'PUTCRLF',  # insert a CR,LF at the cursor with screen echo
+    0x0BEB: 'CKLOW',    # CY if HL is below TXTBEG (buffer low-bound check)
+    0x0C1B: 'INSREPL',  # insert the SRCHBUF string at the cursor
+    0x0C23: 'INSCNT',   # insert C bytes (from [DE]) into the buffer at HL
+    0x0C65: 'MKGAPB',   # make gap room at GAPBEG
+    0x0C8D: 'CKLEN',    # Z if the BC byte count is zero (CKCOPY first)
+    0x0D24: 'FWDCNT',   # compute the forward-available byte count into BC
+    0x0D36: 'GBSUBL',   # HL = GAPBEG - search-string length
+    0x0D39: 'SUBLEN',   # HL = HL - search-string length
+    0x0D3C: 'SUBHA',    # HL = HL - A
+    0x0DE3: 'LINPOSB',  # locate a line position, backward / max count
+    0x0DE8: 'LINEPOS',  # locate the buffer position CMDCNT lines away
+    0x0ED2: 'ISWBRK',   # whitespace or non-alphanumeric word-break test
+    0x0F64: 'PAINT',    # repaint the window body (the bulk of REFRESH)
+    0x10BB: 'KEYMASK',  # OR a key's redraw-skip mask bits into B (RPOLL)
+    0x11C4: 'DISPKEY',  # PCHL to the selected key handler
+    0x1209: 'ATBOT',    # position to the bottom row if the (vestigial) L26A6 is set
+    0x12F6: 'MOVEDN',   # cursor-down body: reposition to GOALCOL one row down
+    0x1306: 'CURUP',    # cursor-up body (^E)
+    0x1358: 'NOTEMOV',  # if the cursor line isn't current, flag a reposition
+    0x13FC: 'SUBM',     # [HL] = [HL] - A
+    0x14B2: 'DELWORD',  # delete-word-right inner loop (word chars then break)
+    0x14C7: 'MRKCURA',  # mark the cursor line for reposition (CURLOK=0), A=0
+    0x14F2: 'DELRC',    # commit a delete-right (GAPEND := HL, UPDMARK)
+    0x1500: 'MRKCURE',  # set E=FF, then clear CURLOK
+    0x1502: 'CLRCURL',  # clear CURLOK (cursor line needs reposition)
+    0x164F: 'INCWROW',  # WINROW += 1
+    0x1659: 'DECWROW',  # WINROW -= 1
+    0x16D0: 'FEEDNL0',  # reset ROWTMP, then FEEDNL
+    0x178C: 'SCANEOL',  # scan forward to the end of the line (measuring)
+    0x179E: 'MEASAFT',  # measure the after-cursor line width, with wrap
+    0x17E3: 'INCBOT',   # BOTROWS += 1
+    0x17EA: 'MEASLO',   # compute the low scan bound for the cursor line
+    0x17FA: 'GETCNT',   # next byte of a BC-counted run ([HL]++); Z if BC=0
+    0x1856: 'MEASEND',  # finish measuring the cursor's column / row
+    0x185D: 'COLWRAP',  # advance the column (COLADV), wrapping to the next row
+    0x1899: 'AFTOFF',   # HL = the GAPEND-relative offset of HL
+    0x18A3: 'RECOUNT',  # recompute the after-cursor byte count after a refill
+    0x1901: 'SCRGEOM',  # set screen width/height from [F7FFH] (SCRINIT tail)
+    0x1A8D: 'PAGESTP',  # page one step in the scroll direction (count-limited)
+    0x1C0B: 'NEEDIN',   # page input in if the forward gap is short
+    0x1C33: 'FILLBF2',  # fill the buffer from input, capped at 7800H
+    0x1CB5: 'MOREIN',   # NZ if more input remains in the current direction
+    0x1CF3: 'RESVBF0',  # reserve buffer space (SPILL variant)
+    0x1CF6: 'RESVBUF',  # reserve free buffer space up to BUFHI
+    0x1D0D: 'FREEREC',  # compute how many records of free space remain
+    0x1D3D: 'BUFFREE',  # PUTHOLE, then compute the free byte count
+    0x1D73: 'CKWRLIM',  # CY if GAPBEG is below the PAGEOUT write limit (L2745)
+    0x1D83: 'CKRDLIM',  # compare GAPEND against the read limit (L2747)
+    0x1D92: 'MARKGB',   # UPDMARK only when HL points at GAPBEG
+    0x1DE3: 'RECBASE',  # compute the disk record base for the buffer
+    0x1DF4: 'PTRREC',   # record number for the pointer pair at HL
+    0x1E86: 'PUTHERR',  # 'PUTHOLE ERR' fatal stub
+    0x1EB9: 'HOLEQ',    # HOLEUP starting at the L2737 region pointer
+    0x2052: 'DRVMAP',   # translate / select the drive (CPMNEW-gated)
+    0x20C5: 'IOEOF',    # mark an I/O read as EOF (zero count, set carry)
+    0x2132: 'WRRECA',   # write a record, then advance the record number
+    0x2165: 'SETRECW',  # SETREC in write / create mode (A=FF)
+    0x2497: 'STEP2',    # STEPPOS, then continue measuring a column
+    0x24F0: 'CONOUTC',  # CONOUT unless A is a bare cursor-control char
 }
 
 # Per-label one-line descriptions for the .ASM, harvested from the inline
