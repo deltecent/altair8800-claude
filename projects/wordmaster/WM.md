@@ -207,13 +207,59 @@ disk transfers per edit.
 
 ### The save dance (`ENDEDIT`)
 
-Finishing a file is the classic three-step rename:
+Because the whole file is never in RAM at once, WordMaster can't rewrite it in
+place — and it must never destroy the original until the new version is safely
+on disk.  It uses the classic ED/WordStar **safe save**: the edited text is
+written to a *work file* all along, and finishing is just a pair of directory
+renames.
 
+**Set-up (in `INIT`).**  `OUTFCB` begins as a copy of the source file's name,
+but its three-character extension is changed to a temporary `$$$`.  So every
+sector that spills off `TXTBEG` accumulates in `name.$$$`, while the original
+`name.typ` stays untouched and readable as the input side.  `INIT` also
+pre-deletes any leftover `name.BAK` first (it briefly points `OUTFCB` at the
+`BAK` extension to do so), so the backup rename below can never trip over a
+stale file.  `name.$$$` doubles as crash insurance: a power failure mid-edit
+leaves the original intact and a partial `name.$$$` on disk.
+
+**Finish (`ENDEDIT`).**
+
+```asm
+ENDEDIT:
+	CALL	SAVCLO         ; 1. flush the last sector to name.$$$ and close it
+	LXI	H,NEWFIL
+	MOV	A,M
+	ORA	A
+	LXI	D,5CH          ; the source FCB
+	LXI	H,BAKEXT       ; 'BAK'
+	CZ	RENAME         ; 2. (only if NOT a new file) name.typ -> name.BAK
+	LXI	D,OUTFCB
+	LXI	H,65H          ; the source FCB's original type field
+	JMP	RENAME         ; 3. name.$$$ -> name.typ  (the work file takes over)
 ```
-ENDEDIT:  SAVCLO              ; flush all remaining text to OUTFCB, close it
-          if not NEWFIL:  RENAME source  -> name.BAK     (BAKEXT = 'BAK')
-          RENAME OUTFCB  -> the original name/type        (new file takes over)
-```
+
+1. **`SAVCLO`** writes the final partial sector and closes `name.$$$`, which now
+   holds the complete edited file.
+2. **Back up the original.**  `RENAME` the source from its real extension to
+   `BAKEXT` (`'BAK'`), turning `name.typ` into `name.BAK`.  The `CZ` makes this
+   conditional on `NEWFIL`: a file you just created has no original to preserve,
+   so the step is skipped.
+3. **Promote the work file.**  `RENAME` `OUTFCB` from `$$$` to the original
+   extension — read straight from the source FCB's still-intact type field at
+   `0065` — so `name.$$$` becomes `name.typ`, the file you set out to edit.
+
+`RENAME` only swaps the extension: it copies the FCB's current name into the
+BDOS "new name" half of the FCB (bytes 16-31), overwrites just the three type
+bytes, and calls the BDOS rename (`RENF`, which raises `'RENAME FAILURE'` if the
+OS refuses).  Renaming the *old* name leaves bytes 0-15 alone, which is why step
+3 can still read the original type at `0065` after step 2 has run.
+
+The pay-off: a save is two directory operations, never a file copy — no second
+copy of the text is ever held in memory, and the swap is effectively atomic.
+The command-mode exits then pick among the pieces: `E` (end) runs `ENDEDIT` and
+deletes the `WMBACKUP$$$` paging scratch file; `H` (end & restart) does the same
+and re-inits on the next file; `Q` (quit) and `O` (original) abandon the edit
+via `ABORT`, leaving the original — and any earlier `name.BAK` — in place.
 
 ---
 
