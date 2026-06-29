@@ -190,6 +190,68 @@ pager knows which records are currently in RAM versus on disk:
 `PAGEOUT` compares against these to skip rewriting a record that `REWIND` had
 already pulled back, and `PAGEIN` uses them to choose the source vs. backup file.
 
+### Why a mid-file edit is cheap
+
+Inserting or deleting in the middle of a long file would naively mean shifting
+every byte after the edit.  WordMaster never does that — there is no
+edit-in-place operation on any disk file at all.  Editing is a forward **copy**
+of the source into a fresh output file, and the edit only ever disturbs the
+small RAM window in between.
+
+**The local change** is just a gap-buffer operation in RAM (`PUTGAP` to insert,
+`DELTO` to delete): move the gap to the cursor, then consume or grow it.
+Nothing on disk moves.
+
+**No renumbering.**  When the edited region later scrolls off the top, `PAGEOUT`
+*appends* it to `OUTFCB` and bumps `OUTREC`.  Adding one byte or deleting fifty
+just changes how many bytes are appended — the output is written sequentially,
+so it has no "middle" to shift.  And the input and output sides keep
+*independent* record counters (`OUTREC` versus `SRCREC`/`BAKREC`, all maintained
+by `UPDMARK`), so a size change in the document is never propagated anywhere: the
+two streams simply aren't aligned to each other.
+
+**Scrolling back over an edit.**  Because you can insert, scroll away, and come
+back before saving, the whole document is kept as a *deque* across scratch
+files, only ever appended to or read back from their **ends** — never
+overwritten in place:
+
+```
+       left half (done)              window             right half (to do)
+ +----------------------+  TXTBEG +-------------+ TXTEND +----------------------+
+ |  OUTFCB (name.$$$)   | <------ | text + gap  | ------>| source   (unedited)  |
+ |  append / re-read    | PAGEOUT |             | PAGEIN | WMBACKUP$$$ (edited)  |
+ +----------------------+ REWIND  +-------------+  RDIN  +----------------------+
+```
+
+* **Left half = `OUTFCB`.**  Scrolling forward appends records; scrolling back
+  reads the last records *back out* of it (`REWIND` -> `RDPREV`, decrementing
+  `OUTREC`/`TXTBEG`).  So `OUTFCB` is both the output file and the re-readable
+  left scratch.
+* **Right half = source + `WMBACKUP$$$`.**  When you scroll backward the bottom
+  of the window must be pushed out, but it can't go back to the read-only
+  source, so `PAGEIN` splits the case (`RECBASE` versus the marks):
+    * a sector that still matches the original is simply *un-read* — decrement
+      `SRCREC`; the bytes are still in the source and will be re-read later, so
+      **unedited tail needs no scratch copy at all**;
+    * a sector that has diverged from the source (it was edited) is **written to
+      `WMBACKUP$$$`** (`WRRECP`, decrement `BAKREC`).  Scrolling forward again
+      reads it back from there instead of the source — that is what
+      `BAKRDY`/`BAKREC` select inside `RDIN`.
+
+So `WMBACKUP$$$` exists precisely to hold *edited* text that has scrolled off the
+bottom; pristine text is always recovered from the original.
+
+**Concretely**, type a word in the middle of a 100 KB file: the gap absorbs it
+in RAM; if the gap is full a few KB of *neighbouring* text spill to `OUTFCB`
+(left) or `WMBACKUP$$$` (right) to make room — never the 90 KB beyond the edit.
+The cost is a handful of 128-byte transfers, independent of file size or where
+in the file you are.
+
+**At save**, `ENDEDIT` -> `SAVCLO` runs `FLUSHTX`, draining the window and the
+remaining right-half text into `OUTFCB` in order, so `name.$$$` ends up holding
+the complete edited file as one sequential stream — then the renames swap it
+into place.
+
 ### Tuning to memory size
 
 At startup `INIT` scales the paging behaviour to the machine (see the block
