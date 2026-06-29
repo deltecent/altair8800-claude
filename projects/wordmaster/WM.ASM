@@ -472,7 +472,7 @@ L040E:
 	DB	0AH,'NEW FILE',0DH,0AH,0AH,0H
 ;delete any stale output, then read the file in (FILLBUF)
 L0421:
-	LXI	D,L26B4
+	LXI	D,OUTTYP
 	PUSH	D
 	CALL	CPYBAK
 	LXI	D,OUTFCB
@@ -6700,7 +6700,9 @@ L26AA:
 ;becoming WMBACKUP$$$ / .BAK).
 OUTFCB:
 	DB	9H,0DAH,0B1H,26H,3EH,8H,47H,4FH,13H	;...&>.GO.
-L26B4:
+
+;OUTFCB extension field (FCB+9): '$$$' work ext, renamed at save
+OUTTYP:
 	DB	23H,1AH,77H,0DH,0C2H,0B3H,26H,3EH,8H,90H,4FH,0CH,23H,0DH,0CAH,0CAH	;#.w...&>..O.#...
 	DB	26H,36H,20H,0C3H,0C0H,26H,36H,4CH,23H	;&6 ..&6L#
 L26CD:

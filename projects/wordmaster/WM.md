@@ -217,8 +217,8 @@ renames.
 but its three-character extension is changed to a temporary `$$$`.  So every
 sector that spills off `TXTBEG` accumulates in `name.$$$`, while the original
 `name.typ` stays untouched and readable as the input side.  `INIT` also
-pre-deletes any leftover `name.BAK` first (it briefly points `OUTFCB` at the
-`BAK` extension to do so), so the backup rename below can never trip over a
+pre-deletes any leftover `name.BAK` first (it briefly points `OUTFCB`'s
+extension field, `OUTTYP`, at `BAK` to do so), so the backup rename below can never trip over a
 stale file.  `name.$$$` doubles as crash insurance: a power failure mid-edit
 leaves the original intact and a partial `name.$$$` on disk.
 

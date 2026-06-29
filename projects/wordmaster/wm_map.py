@@ -233,6 +233,7 @@ LABELS = {
     0x2739: 'TXTBAS',   # text-area base (TXTBUF+1, past the 0 sentinel); floor for TXTBEG
     0x275C: 'DIRFLG',   # scroll / search direction (negative = backward / toward file start)
     0x26AB: 'OUTFCB',   # output-file FCB (the new version being written)
+    0x26B4: 'OUTTYP',   # OUTFCB extension field (FCB+9): '$$$' work ext, renamed at save
     0x26D1: 'BAKFCB',   # backup-file FCB ('WMBACKUP$$$')
     0x26D0: 'BAKRDY',   # backup-file-has-data flag (read by RDIN / INRDY)
     0x26F8: 'AUXFCB',   # auxiliary FCB (WM.HLP help, ^R/^W read/write other file)
