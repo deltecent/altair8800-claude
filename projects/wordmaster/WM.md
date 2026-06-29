@@ -137,12 +137,31 @@ MKGAPL:
 
 So an ordinary keystroke can, transparently, trigger a disk write.
 
+And because each exhausted gap is refilled by evicting *another* window edge, an
+insert is **never bounded by RAM**: paste, read in a file, or run a global
+replace that grows the text far past memory and it simply streams out to disk a
+sector at a time (`PAGEOUT` to `OUTFCB`, or `PAGEBOT` to `WMBACKUP$$$`).  The
+only hard stop is `'MEM FULL'`, which `MKROOM` raises in the degenerate case
+where there is no text left *outside* the gap to evict — not because a file is
+large.
+
 ### Deleting
 
 Deletes simply swallow text into the gap.  `DELTO` removes everything between
 the cursor and address `HL` by extending `GAPBEG` backward or `GAPEND` forward;
 `DELL`/`DELR` are the single-character left/right cases, and `DELLN` =
 `GOLINE` + `DELTO` deletes whole lines.
+
+Deleting is the **mirror of inserting, and cheaper**.  Swallowing text *grows*
+the gap, which *frees* RAM — so a delete never has to page anything *out*.  To
+remove a span that runs past the in-RAM window, `GOLINE` first pages it *in* a
+window at a time (`FILLBUF` forward, `REWIND` backward) so the gap can reach it;
+the swallowed bytes are then just discarded — **never written to `OUTFCB`** —
+while the input read-marks step past them.  So deleting a 50 KB block reads it
+once and throws it away: the work that would have copied it to the output file
+simply never happens.  When the file is finally saved, `FLUSHTX` collapses the
+gap and emits only the surviving text, so the deleted span never reaches disk at
+all.
 
 ---
 
@@ -609,6 +628,47 @@ When that happens `SCRLST` repositions the cursor and calls `PAGEDIR`, which
 `REWIND`s text back from `OUTFCB` (scrolling backward) or `FILLBUF`s more from
 the input file (scrolling forward).  So scrolling a 100 KB file in 8 KB of RAM
 just works — the rendering layer and the virtual buffer acting as one.
+
+### Configuring the terminal (changing the emulation)
+
+WordMaster reaches the screen through a thin, **patchable** control layer rather
+than a fixed driver, so it can be retargeted to a different terminal the way
+WordStar is — by changing a handful of bytes.  Out of the box this build speaks
+**ANSI / VT100**:
+
+| Operation | Routine | Sequence emitted |
+|-----------|---------|------------------|
+| clear screen + home | `CLRHOM` | `ESC [ 2 J`, then `HOME` |
+| home cursor | `HOME` | `ESC [ 1 ; 1 H` |
+| address cursor *(row, col)* | `SETXY` | `ESC [` *row+1* `;` *col+1* `H` (decimal) |
+| clear to end of line | `CLREOL` *(data)* | `ESC [ K`, `FFH`-terminated |
+
+Screen geometry sits in a small **install block** just below that code (the same
+block that holds `BUFBASE`, the initial text-buffer pointer):
+
+* `SCRNHT` (`01B9`) — height in rows (`18H` = 24); the editor works in
+  `TXTROWS = SCRNHT − 2`, holding two rows back for the status/command line.
+* `SCRNWID` (`01BA`) — width in columns (`50H` = 80).
+* `CLREOL` (`01BB`) — the clear-to-end-of-line escape string.
+
+**To change the emulation** you patch those bytes (with `DDT` / `SID`, exactly
+what the original `INSTALL` program automated):
+
+* re-point the clear / home / cursor-address / clear-EOL code at your terminal's
+  sequences.  For a terminal without ANSI addressing, `SETXY` is the one to
+  rewrite — e.g. into the Lear-Siegler / ADM-3A form `ESC =` *row+20H* *col+20H*;
+* set `SCRNHT` / `SCRNWID` to the panel's real size.
+
+There is also a **runtime** path.  `SCRINIT` watches the memory byte at `F7FFH`
+(a value the host firmware can set) and, whenever it differs from the cached
+`TERMID`, calls `SCRGEOM` to re-read it and reset the geometry on the fly — bit 0
+selects 80 vs 40 columns, the upper bits the row count — then clears the screen.
+The check is skipped while `SCRGATE` is non-zero (e.g. mid-repaint), so a size
+change is adopted at the next safe moment instead of tearing the display.
+
+So there are three levels of "changing terminals": patch the escape **sequences**
+for a different protocol, patch `SCRNHT` / `SCRNWID` for a different size, or — on
+a machine that drives `F7FFH` — let the firmware re-announce the size at runtime.
 
 ---
 
