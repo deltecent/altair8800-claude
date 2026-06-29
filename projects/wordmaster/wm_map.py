@@ -59,7 +59,13 @@ NAMES = {
 # reasoning behind each.  Naming only — the emitted bytes are unchanged.
 LABELS = {
     0x0005: 'BDOS',
+    # low-level helpers
+    0x1F95: 'LDHLI',    # HL <- word pointed to by HL
+    0x0D4A: 'ADDAHL',   # HL <- HL + A (unsigned)
     # console / string I/O
+    0x234E: 'GETKEY',   # read the next input keystroke
+    0x246C: 'COLADV',   # advance CURCOL for the char in A (tab-aware)
+    0x2684: 'CURCOL',   # current screen column
     0x24FC: 'CONOUT',   # output one char in A (with 1B->'$', 7F->'~' xlate)
     0x24E3: 'CRLF',     # output CR,LF
     0x230E: 'PUTSTR',   # print NUL-terminated string at DE (saves regs)
@@ -122,6 +128,13 @@ BLOCK_COMMENTS = {
              "jumps to ABORT.  Does not return; callers are 'CALL FATAL' + 'msg',0."),
     0x0463: ("ABORT -- unwind: reload SP from SAVSP and RET, dropping back to the\n"
              "main command loop after a fatal error."),
+    0x1F95: ("LDHLI -- HL <- the 16-bit word pointed to by HL (load indirect).\n"
+             "Used e.g. by KEYDISP to fetch a handler address out of VKTAB."),
+    0x0D4A: "ADDAHL -- HL <- HL + A, unsigned (8-bit index into a table at HL).",
+    0x234E: ("GETKEY -- return the next input keystroke (handles the type-ahead /\n"
+             "repeat buffer).  KEYDISP reads it, then stores it in CURKEY."),
+    0x246C: ("COLADV -- update CURCOL for the output character in A: CR/LF are\n"
+             "ignored, a tab (09H) rounds the column up to the next 8-col stop."),
     0x230E: ("PUTSTR -- print the NUL-terminated string pointed to by DE, one char\n"
              "at a time via CONOUT.  Preserves PSW/HL/DE."),
     0x24E3: "CRLF -- print carriage return + line feed via CONOUT.",
