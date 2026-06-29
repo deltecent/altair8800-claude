@@ -81,7 +81,7 @@ LABELS = {
     # terminal / install configuration block (patched at install time)
     0x01B7: 'PBEGMEM',  # overlay PBEGMEM: start of edit-buffer/scratch RAM (-> TXTBUF)
     0x01B9: 'HITE',     # overlay HITE: screen height in rows (18H=24); TXTROWS=HITE-2
-    0x01BA: 'WID',      # overlay WID: screen width in columns (50H=80)
+    0x01BA: 'WID',      # overlay WID: screen width in columns (50H=80); <= EXACT WIDTH
     0x01BB: 'EREOL',    # overlay EREOL: erase-to-EOL sequence (ESC[K here), FFH-terminated
     # low-level helpers
     0x1F95: 'LDHLI',    # HL <- word pointed to by HL
@@ -962,9 +962,12 @@ BLOCK_COMMENTS = {
     0x273D: ("GAPBEG -- gap-buffer gap start: the cursor / insertion point.  Text\n"
              "before the cursor sits below it; the gap (free space) begins here.\n"
              "The fundamental char-left probe (0C07) reads the byte at GAPBEG-1."),
-    0x01B9: ("HITE -- configured screen height in rows (patched at install).\n"
-             "TXTROWS is derived as HITE-2.  Followed by WID (width) and\n"
-             "EREOL (the clear-to-end-of-line escape sequence, ESC [ K, FFH-term)."),
+    0x01B9: (
+             "SCREEN SIZE: TAKEN FROM THE FOLLOWING, EXCEPT SET AUTOMATICALLY TO\n"
+             "MATCH HARDWARE VALUES WHEN AN IMSAI VIO VIDEO DISPLAY IS IN USE\n"
+             "(DETECTED BY THE VIO ROM AT F7FFH AND CON: IOBYTE FIELD = 2 OR 3).\n"
+             "HITE -- MUST BE EXACT SCREEN HEIGHT IN LINES; TXTROWS is derived as\n"
+             "HITE-2.  Followed by WID (width) and EREOL (the erase-to-EOL seq)."),
     0x26A7: ("BRKFLG -- set to 03H when a ^C is seen at the console (23C0 polls the\n"
              "BIOS for it).  GETKEY reads-and-clears it and aborts the current\n"
              "operation (flushing the input buffer); the ^C edit command clears it."),
@@ -1159,17 +1162,55 @@ BLOCK_COMMENTS = {
              "(CONOUT at 24FC is the higher-level path with ESC/DEL translation.)"),
 
     # === Terminal escape / cursor-addressing layer ==========================
-    0x0180: ("CLRSCRN / TCURSOR / HOME -- the terminal output layer (ANSI/VT100 here;\n"
-             "patched for other terminals at install).  CLRSCRN clears the screen\n"
-             "(ESC[2J) and homes; HOME sends ESC[1;1H; TCURSOR emits ESC[<L+1>;<H+1>H\n"
-             "to address the cursor (HL packs H=column, L=row).  CLS clears, resets\n"
-             "CURROW and waits PADDLY; GOROW addresses a row only when it changed,\n"
-             "then waits a per-move pad.  The pad counts come from L01C1 (=0EFH) and\n"
-             "L01C2 (=01H) -- bytes of the 'CALL OUTCHR' at HOME, reused as constants.\n"
-             "This whole 0180H block is the per-terminal driver MicroPro shipped as a\n"
-             "separately-assembled overlay (ORG 180H; see overlays/*.ASM); this build\n"
-             "is the ANSI/VT100 one (byte-identical to WM100.COM).  HITE/WID/EREOL can\n"
-             "also be auto-set from an IMSAI VIO video board (SCRINIT/SCRGEOM, F7FFH)."),
+    0x0180: (
+             "**************************************************\n"
+             "*                                                *\n"
+             "*   USER-MODIFYABLE ROUTINES AND CONSTANTS FOR   *\n"
+             "*  HARDWARE-DEPENDENT TERMINAL CHARACTERISTICS   *\n"
+             "*       AND FUNCTIONS USED BY WORD-MASTER.       *\n"
+             "*                  RELEASE 1.07                  *\n"
+             "**************************************************\n"
+             "(Banner mirrored from overlays/*.ASM.  The 0180H block below is the\n"
+             "per-terminal screen driver -- assembled separately and overlaid onto\n"
+             "the editor.  This build is the ANSI/VT100 one, byte-identical to\n"
+             "WM100.COM.  Generic overlay comments are mirrored here;\n"
+             "terminal-specific ones are not.)\n"
+             "*** SUBROUTINE TO CLEAR SCREEN AND HOME CURSOR ***\n"
+             "CLRSCRN / TCURSOR / HOME -- the terminal output layer (ANSI/VT100\n"
+             "here; patched for other terminals at install).  CLRSCRN clears the\n"
+             "screen (ESC[2J) and homes; HOME sends ESC[1;1H; TCURSOR emits\n"
+             "ESC[<L+1>;<H+1>H to address the cursor (HL packs H=column, L=row).\n"
+             "CLS clears, resets CURROW and waits PADDLY; GOROW addresses a row\n"
+             "only when it changed, then waits a per-move pad.  The pad counts come\n"
+             "from L01C1 (=0EFH) and L01C2 (=01H) -- bytes of the 'CALL OUTCHR' at\n"
+             "HOME, reused as constants.  HITE/WID/EREOL can also be auto-set from\n"
+             "an IMSAI VIO video board (SCRINIT/SCRGEOM, F7FFH)."),
+    0x0196: (
+             "*** SUBROUTINE TO POSITION CURSOR AT LINE L (0=TOP), COLUMN H\n"
+             "(0=LEFT) ***\n"
+             "overlay TCURSOR (mirrored from overlays/*.ASM).  This ANSI/VT100\n"
+             "build emits ESC[<L+1>;<H+1>H; the ADM-3A/Soroc overlay instead\n"
+             "sends ESC = <L+20H> <H+20H>."),
+    0x01B7: (
+             "PBEGMEM POINTS TO BEGINNING OF MEMORY TO USE FOR EDIT BUFFER AND\n"
+             "SCRATCHPAD.  IF SPACE IS NEEDED FOR PATCHES, PUT THEM WHERE THIS\n"
+             "POINTS AND INCREASE THIS POINTER.  REMEMBER TO USE A LARGE ENOUGH\n"
+             "'SAVE' COMMAND.  (overlay PBEGMEM; here it points to TXTBUF at 29D5.)"),
+    0x01BB: (
+             "EREOL CONTAINS THE CHARACTER(S) TO ERASE THE SCREEN TO END-OF-LINE\n"
+             "WITHOUT MOVING THE CURSOR, IF THE TERMINAL HARDWARE HAS SUCH A\n"
+             "CHARACTER; IF 0 IT IS SIMULATED IN SOFTWARE.  AUTOMATICALLY SET TO\n"
+             "CTL-U WHEN THE VIO IS IN USE.  (Here: ESC[K, FFH-terminated.)"),
+    0x01EF: (
+             "--- end of the 0180H terminal overlay (the user-modifiable region\n"
+             "above) ---\n"
+             "OUTCHR (the overlay's 'OUTCHR EQU 01EFH') is the console-output\n"
+             "entry every overlay routine CALLs; it jumps to OUTCH0.  The\n"
+             "release-1.07 overlay also defines, after EREOL, a NOVIO flag (non-0\n"
+             "=> do not probe for the IMSAI VIO) and DELCLR/DELCUS/DELERE pad\n"
+             "delays (after clear / cursor-address / erase, for terminals that\n"
+             "drop characters at high baud).  In this VT100 build those bytes are\n"
+             "taken by the HOME routine and the EREOL string."),
     0x020B: ("GOROW -- position the cursor to the screen row whose value is in HL.\n"
              "Returns immediately if it already equals CURROW; otherwise stores HL\n"
              "to CURROW, emits the TCURSOR escape, waits the per-move pad delay, and\n"

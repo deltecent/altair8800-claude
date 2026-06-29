@@ -41,17 +41,28 @@ BANNER:
 	DB	'MicroPro WORDMASTER release 5.55A serial # KF2222KF   '
 	DB	0DH,0AH,0H
 
-;CLRSCRN / TCURSOR / HOME -- the terminal output layer (ANSI/VT100 here;
-;patched for other terminals at install).  CLRSCRN clears the screen
-;(ESC[2J) and homes; HOME sends ESC[1;1H; TCURSOR emits ESC[<L+1>;<H+1>H
-;to address the cursor (HL packs H=column, L=row).  CLS clears, resets
-;CURROW and waits PADDLY; GOROW addresses a row only when it changed,
-;then waits a per-move pad.  The pad counts come from L01C1 (=0EFH) and
-;L01C2 (=01H) -- bytes of the 'CALL OUTCHR' at HOME, reused as constants.
-;This whole 0180H block is the per-terminal driver MicroPro shipped as a
-;separately-assembled overlay (ORG 180H; see overlays/*.ASM); this build
-;is the ANSI/VT100 one (byte-identical to WM100.COM).  HITE/WID/EREOL can
-;also be auto-set from an IMSAI VIO video board (SCRINIT/SCRGEOM, F7FFH).
+;**************************************************
+;*                                                *
+;*   USER-MODIFYABLE ROUTINES AND CONSTANTS FOR   *
+;*  HARDWARE-DEPENDENT TERMINAL CHARACTERISTICS   *
+;*       AND FUNCTIONS USED BY WORD-MASTER.       *
+;*                  RELEASE 1.07                  *
+;**************************************************
+;(Banner mirrored from overlays/*.ASM.  The 0180H block below is the
+;per-terminal screen driver -- assembled separately and overlaid onto
+;the editor.  This build is the ANSI/VT100 one, byte-identical to
+;WM100.COM.  Generic overlay comments are mirrored here;
+;terminal-specific ones are not.)
+;*** SUBROUTINE TO CLEAR SCREEN AND HOME CURSOR ***
+;CLRSCRN / TCURSOR / HOME -- the terminal output layer (ANSI/VT100
+;here; patched for other terminals at install).  CLRSCRN clears the
+;screen (ESC[2J) and homes; HOME sends ESC[1;1H; TCURSOR emits
+;ESC[<L+1>;<H+1>H to address the cursor (HL packs H=column, L=row).
+;CLS clears, resets CURROW and waits PADDLY; GOROW addresses a row
+;only when it changed, then waits a per-move pad.  The pad counts come
+;from L01C1 (=0EFH) and L01C2 (=01H) -- bytes of the 'CALL OUTCHR' at
+;HOME, reused as constants.  HITE/WID/EREOL can also be auto-set from
+;an IMSAI VIO video board (SCRINIT/SCRGEOM, F7FFH).
 CLRSCRN:
 	MVI	A,ESC
 	CALL	OUTCHR
@@ -63,7 +74,11 @@ CLRSCRN:
 	JMP	HOME
 	DB	0H,0H	;..
 
-;overlay TCURSOR: position cursor at line L (0=top), column H (0=left)
+;*** SUBROUTINE TO POSITION CURSOR AT LINE L (0=TOP), COLUMN H
+;(0=LEFT) ***
+;overlay TCURSOR (mirrored from overlays/*.ASM).  This ANSI/VT100
+;build emits ESC[<L+1>;<H+1>H; the ADM-3A/Soroc overlay instead
+;sends ESC = <L+20H> <H+20H>.
 TCURSOR:
 	MVI	A,ESC
 	CALL	OUTCHR
@@ -81,23 +96,31 @@ TCURSOR:
 	JMP	OUTCHR
 	DB	0H,0H,1H	;...
 
-;overlay PBEGMEM: start of edit-buffer/scratch RAM (-> TXTBUF)
+;PBEGMEM POINTS TO BEGINNING OF MEMORY TO USE FOR EDIT BUFFER AND
+;SCRATCHPAD.  IF SPACE IS NEEDED FOR PATCHES, PUT THEM WHERE THIS
+;POINTS AND INCREASE THIS POINTER.  REMEMBER TO USE A LARGE ENOUGH
+;'SAVE' COMMAND.  (overlay PBEGMEM; here it points to TXTBUF at 29D5.)
 PBEGMEM:
 	DB	0D5H	;.
 L01B8:
 	DB	29H	;)
 
-;HITE -- configured screen height in rows (patched at install).
-;TXTROWS is derived as HITE-2.  Followed by WID (width) and
-;EREOL (the clear-to-end-of-line escape sequence, ESC [ K, FFH-term).
+;SCREEN SIZE: TAKEN FROM THE FOLLOWING, EXCEPT SET AUTOMATICALLY TO
+;MATCH HARDWARE VALUES WHEN AN IMSAI VIO VIDEO DISPLAY IS IN USE
+;(DETECTED BY THE VIO ROM AT F7FFH AND CON: IOBYTE FIELD = 2 OR 3).
+;HITE -- MUST BE EXACT SCREEN HEIGHT IN LINES; TXTROWS is derived as
+;HITE-2.  Followed by WID (width) and EREOL (the erase-to-EOL seq).
 HITE:
 	DB	18H	;.
 
-;overlay WID: screen width in columns (50H=80)
+;overlay WID: screen width in columns (50H=80); <= EXACT WIDTH
 WID:
 	DB	50H	;P
 
-;overlay EREOL: erase-to-EOL sequence (ESC[K here), FFH-terminated
+;EREOL CONTAINS THE CHARACTER(S) TO ERASE THE SCREEN TO END-OF-LINE
+;WITHOUT MOVING THE CURSOR, IF THE TERMINAL HARDWARE HAS SUCH A
+;CHARACTER; IF 0 IT IS SIMULATED IN SOFTWARE.  AUTOMATICALLY SET TO
+;CTL-U WHEN THE VIO IS IN USE.  (Here: ESC[K, FFH-terminated.)
 EREOL:
 	DB	1BH,5BH	;.[
 L01BD:
@@ -120,7 +143,15 @@ HOME:
 	JMP	OUTCHR
 	DB	0H,0H,0H,0H,0H,0H,0H,0H,0H,0H,0H,0C3H,4FH,2H	;............O.
 
-;overlay OUTCHR (EQU 01EFH): send one byte to the console (-> OUTCH0)
+;--- end of the 0180H terminal overlay (the user-modifiable region
+;above) ---
+;OUTCHR (the overlay's 'OUTCHR EQU 01EFH') is the console-output
+;entry every overlay routine CALLs; it jumps to OUTCH0.  The
+;release-1.07 overlay also defines, after EREOL, a NOVIO flag (non-0
+;=> do not probe for the IMSAI VIO) and DELCLR/DELCUS/DELERE pad
+;delays (after clear / cursor-address / erase, for terminals that
+;drop characters at high baud).  In this VT100 build those bytes are
+;taken by the HOME routine and the EREOL string.
 OUTCHR:
 	JMP	OUTCH0
 
