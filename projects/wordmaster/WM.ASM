@@ -98,7 +98,7 @@ L01F2:
 	POP	B
 	RET
 L0208:
-	LHLD	L268F
+	LHLD	SAVROW
 L020B:
 	XRA	A
 	STA	L26A1
@@ -1892,7 +1892,7 @@ L0F2B:
 	ANA	M
 	MVI	M,0H
 	JNZ	L0F64
-	LXI	H,L269E
+	LXI	H,DSPADJ
 	MOV	A,M
 	MVI	M,0H
 	ORA	A
@@ -2065,7 +2065,7 @@ L1092:
 	ORI	0F3H
 	ANA	B
 	MOV	B,A
-	LDA	L268F
+	LDA	SAVROW
 	ORA	A
 	MOV	A,B
 	JZ	L10A3
@@ -2075,7 +2075,7 @@ L10A3:
 	RAR
 	MOV	A,B
 	JNC	L10B8
-	LDA	L268F
+	LDA	SAVROW
 	ADI	4H
 	LXI	H,TXTROWS
 	CMP	M
@@ -2311,7 +2311,7 @@ KEYB:
 	CALL	L15F3
 	JZ	L12AC
 	XRA	A
-	STA	L2690
+	STA	GOALCOL
 	LHLD	CURROW
 	PUSH	H
 	LXI	H,0H
@@ -2325,11 +2325,11 @@ L12AC:
 	MVI	D,0H
 	MVI	A,0F0H
 L12B0:
-	STA	L2690
+	STA	GOALCOL
 	JMP	L12F7
 KEYQ:
 	MVI	D,0H
-	LDA	L2690
+	LDA	GOALCOL
 	ORI	7H
 	INR	A
 	JMP	L12B0
@@ -2337,7 +2337,7 @@ KEYX:
 	CALL	L15EC
 L12C4:
 	PUSH	PSW
-	LXI	H,L268F
+	LXI	H,SAVROW
 	ADD	M
 	LXI	H,TXTROWS
 	SUB	M
@@ -2532,7 +2532,7 @@ KEYC:
 L143F:
 	CALL	L1425
 	MVI	A,0FFH
-	STA	L269E
+	STA	DSPADJ
 	RET
 RUBOUT:
 	CALL	L0C14
@@ -2694,7 +2694,7 @@ L1573:
 	JMP	L1583
 L1579:
 	LDA	CURROW
-	LXI	H,L268F
+	LXI	H,SAVROW
 	CMP	M
 	JNZ	L14C7
 L1583:
@@ -2702,7 +2702,7 @@ L1583:
 	CALL	L1856
 	SHLD	L2691
 	LHLD	CURROW
-	SHLD	L268F
+	SHLD	SAVROW
 	POP	H
 	JMP	L1511
 KEYN:
@@ -2772,7 +2772,7 @@ L15FE:
 	INX	B
 	JMP	L15FE
 L1612:
-	LDA	L2690
+	LDA	GOALCOL
 	INR	A
 	MOV	D,A
 	LDA	CURCOL
@@ -2849,12 +2849,12 @@ L16A9:
 	LXI	H,L268D
 	ANA	M
 	JZ	L1671
-	LDA	L268F
+	LDA	SAVROW
 	LXI	H,TXTROWS
 	SUB	M
 	JC	L16C7
 	JNZ	L1671
-	LDA	L2690
+	LDA	GOALCOL
 	ORA	A
 	JNZ	L1671
 L16C7:
@@ -2931,7 +2931,7 @@ L1728:
 	MOV	A,D
 	STA	L268D
 	LHLD	CURROW
-	SHLD	L268F
+	SHLD	SAVROW
 	LHLD	L2756
 	XCHG
 	LHLD	L273D
@@ -5219,9 +5219,17 @@ L268B:
 	DB	0H,6H	;..
 L268D:
 	DB	9H,1AH	;..
-L268F:
+
+;SAVROW -- a saved snapshot of CURROW.  CURROW is copied here before
+;moves/redraws and read back by the cursor and scroll arithmetic.
+;(2693/2695 hold further CURROW snapshots for the position routine.)
+SAVROW:
 	DB	0FEH	;.
-L2690:
+
+;GOALCOL -- target column.  Line display and cursor advance stop once
+;CURCOL reaches GOALCOL; F0H means 'end of line'.  ^Q rounds it up to
+;the next tab stop.
+GOALCOL:
 	DB	3FH	;?
 L2691:
 	DB	0CAH,3DH	;.=
@@ -5239,7 +5247,11 @@ L269C:
 	DB	5H	;.
 L269D:
 	DB	0C2H	;.
-L269E:
+
+;DSPADJ -- deferred display-fixup flag.  Set to FFH when an edit leaves
+;the screen out of sync; the refresh routine clears it and, if it was
+;set, calls the scroll-reconcile at 16F0 before repositioning.
+DSPADJ:
 	DB	8EH	;.
 CURKEY:
 	DB	26H	;&

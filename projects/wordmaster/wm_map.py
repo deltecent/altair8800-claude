@@ -67,6 +67,9 @@ LABELS = {
     0x2680: 'TXTROWS',  # text rows in the edit window (screen height - 2)
     0x2683: 'CURROW',   # cursor's current row within the window
     0x2697: 'OLDROW',   # previous CURROW (redraw compares against it)
+    0x268F: 'SAVROW',   # saved snapshot of CURROW (cursor/scroll math)
+    0x2690: 'GOALCOL',  # target/stop column (F0H = end of line)
+    0x269E: 'DSPADJ',   # deferred display-fixup flag; triggers the scroll fix
     0x26A3: 'INSMOD',   # typing mode flag, toggled by ^O, tested by INSCHR
     # console / string I/O
     0x234E: 'GETKEY',   # read the next input keystroke
@@ -147,6 +150,15 @@ BLOCK_COMMENTS = {
     0x2683: ("CURROW -- the cursor's current row within the edit window.  Zeroed\n"
              "temporarily to force a redraw from the top, and copied to OLDROW so\n"
              "the redraw can detect that the cursor moved."),
+    0x268F: ("SAVROW -- a saved snapshot of CURROW.  CURROW is copied here before\n"
+             "moves/redraws and read back by the cursor and scroll arithmetic.\n"
+             "(2693/2695 hold further CURROW snapshots for the position routine.)"),
+    0x2690: ("GOALCOL -- target column.  Line display and cursor advance stop once\n"
+             "CURCOL reaches GOALCOL; F0H means 'end of line'.  ^Q rounds it up to\n"
+             "the next tab stop."),
+    0x269E: ("DSPADJ -- deferred display-fixup flag.  Set to FFH when an edit leaves\n"
+             "the screen out of sync; the refresh routine clears it and, if it was\n"
+             "set, calls the scroll-reconcile at 16F0 before repositioning."),
     0x26A3: ("INSMOD -- typing mode flag, toggled by the ^O command.  INSCHR tests\n"
              "it to choose the insert vs. overwrite path when a printable key is\n"
              "typed."),
