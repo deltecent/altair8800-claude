@@ -78,7 +78,10 @@ LABELS = {
     0x2697: 'OLDROW',   # previous CURROW (redraw compares against it)
     0x268F: 'SAVROW',   # saved snapshot of CURROW (cursor/scroll math)
     0x2690: 'GOALCOL',  # target/stop column (F0H = end of line)
+    0x273B: 'TXTBEG',   # start of text in the buffer (lower bound)
     0x273D: 'GAPBEG',   # gap-buffer gap start = cursor insertion point
+    0x273F: 'GAPEND',   # gap end = first char after the cursor (char-right reads it)
+    0x2741: 'TXTEND',   # end of text in the buffer (upper bound)
     0x2743: 'BUFEND',   # text-buffer end (top of usable RAM, from BDOS 0006)
     0x269E: 'DSPADJ',   # deferred display-fixup flag; triggers the scroll fix
     0x2699: 'REDRAW',   # full-redraw-needed flag (set by ^O; tested atop refresh)
@@ -161,6 +164,12 @@ BLOCK_COMMENTS = {
              "here and all the gap pointers (GAPBEG etc.) are set to it; BUFEND\n"
              "(2743) marks the top.  The 29D5..2A00 bytes in the COM file are just\n"
              "the unused tail of the last 128-byte sector."),
+    0x273B: ("Gap-buffer pointers (each holds an address into TXTBUF):\n"
+             "  TXTBUF  [0] | TXTBEG ..before.. GAPBEG [ gap ] GAPEND ..after.. TXTEND | free | BUFEND\n"
+             "Text before the cursor lives in TXTBEG..GAPBEG; the gap (free space)\n"
+             "is GAPBEG..GAPEND; text after the cursor is GAPEND..TXTEND.  Inserting\n"
+             "consumes the gap at GAPBEG; cursor moves shuffle one char across the\n"
+             "gap (char-left = [GAPBEG-1] via 0C07, char-right = [GAPEND] via 186E)."),
     0x273D: ("GAPBEG -- gap-buffer gap start: the cursor / insertion point.  Text\n"
              "before the cursor sits below it; the gap (free space) begins here.\n"
              "The fundamental char-left probe (0C07) reads the byte at GAPBEG-1."),
