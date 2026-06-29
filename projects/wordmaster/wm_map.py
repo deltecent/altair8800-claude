@@ -315,7 +315,7 @@ LABELS = {
     # --- startup / main loop (see INIT block comment) ----------------------
     0x0269: 'RUN',      # normal entry (from 0100): DBGFLG=0, run, exit to CP/M
     0x0260: 'RUNDBG',   # debug entry (from 0103): DBGFLG=FF, run, exit via RST 7
-    0x0274: 'INIT',     # program initialisation; falls into the main loop
+    0x0274: 'INIT',     # program initialization; falls into the main loop
     0x04B9: 'CMDLP',    # top-level command loop: read a line (RDLINE) -> CMDISP
     0x2230: 'RDLINE',   # read & edit one command line from the console
     0x274C: 'DBGFLG',   # entry/debug flag (0103 entry sets it; ^D then traps to RST 7)
@@ -472,7 +472,7 @@ BLOCK_COMMENTS = {
              "  ESC exit video mode\n"
              "  ^@  do next char 4x     ^V  echo next char(s) to video\n"
              "(^@ and ^V are handled in the keyboard-input layer; KEYAT is their\n"
-             "no-op fallthrough.  Handlers are labelled KEY<key> by control char.)"),
+             "no-op fallthrough.  Handlers are labeled KEY<key> by control char.)"),
 
     # === BDOS access layer ==================================================
     0x1FD9: ("BDOSC -- call BDOS with the 1-byte function number stored inline\n"
@@ -566,7 +566,7 @@ BLOCK_COMMENTS = {
              "PUTHOLE and the free-space accounting (1E95) walk this array.  The ^Q\n"
              "scratch buffer grows from QBEG; QEND=QBEG means it is empty ('QBUF\n"
              "FULL' / 'MEM SHORTAGE, TRY CLEARING QBUF' guard its size)."),
-    0x26AB: ("OUTFCB -- FCB for the output file (the new version).  Initialised as a\n"
+    0x26AB: ("OUTFCB -- FCB for the output file (the new version).  Initialized as a\n"
              "copy of the source FCB at 005C; spilled text is written here and, on\n"
              "save, it is closed and renamed over the original (the original\n"
              "becoming WMBACKUP$$$ / .BAK)."),
@@ -724,7 +724,7 @@ BLOCK_COMMENTS = {
              "CP/M via a warm boot, while the alternate entry (0103 -> RUNDBG, used\n"
              "by debug/monitor loaders) sets DBGFLG and returns via RST 7.  Both\n"
              "point the stack at L29B6 and fall into INIT to set up and run."),
-    0x0274: ("INIT -- program initialisation, entered via RUN (normal) or RUNDBG\n"
+    0x0274: ("INIT -- program initialization, entered via RUN (normal) or RUNDBG\n"
              "(debug entry, which sets DBGFLG so the command-mode ^D traps to RST\n"
              "7).  Steps: save the stack (SAVSP) for\n"
              "ABORT; print the sign-on BANNER; sanity-check the CP/M version via the\n"

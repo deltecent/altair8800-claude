@@ -195,7 +195,7 @@ RUN:
 	CALL	BDOSC
 	DB	0H	;.
 
-;INIT -- program initialisation, entered via RUN (normal) or RUNDBG
+;INIT -- program initialization, entered via RUN (normal) or RUNDBG
 ;(debug entry, which sets DBGFLG so the command-mode ^D traps to RST
 ;7).  Steps: save the stack (SAVSP) for
 ;ABORT; print the sign-on BANNER; sanity-check the CP/M version via the
@@ -2388,7 +2388,7 @@ L11C4:
 ;  ESC exit video mode
 ;  ^@  do next char 4x     ^V  echo next char(s) to video
 ;(^@ and ^V are handled in the keyboard-input layer; KEYAT is their
-;no-op fallthrough.  Handlers are labelled KEY<key> by control char.)
+;no-op fallthrough.  Handlers are labeled KEY<key> by control char.)
 VKTAB:
 	DW	KEYAT
 	DW	KEYA
@@ -5587,7 +5587,7 @@ LPONCE:
 L26AA:
 	DB	0FEH	;.
 
-;OUTFCB -- FCB for the output file (the new version).  Initialised as a
+;OUTFCB -- FCB for the output file (the new version).  Initialized as a
 ;copy of the source FCB at 005C; spilled text is written here and, on
 ;save, it is closed and renamed over the original (the original
 ;becoming WMBACKUP$$$ / .BAK).
