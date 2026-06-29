@@ -354,13 +354,80 @@ A subtle but important detail: `MEASURE` also raises the `PAGEOUT` write-limit
 (`WRLIM`) to the window top, so **text that is currently on screen is never
 spilled to disk**.  This is where rendering ties back into the virtual buffer.
 
-### Scrolling
+### Scrolling up and down
 
-Line scrolls (`^W`/`^Z`) and page scrolls (`^R`/`^C`) adjust `WINROW` and emit
-line feeds via `FEEDNL` until the cursor line reaches its target row `LINTOP`.
-When a scroll runs off the buffered window, `SCRLST` repositions the cursor and
-calls `PAGEDIR`, so scrolling transparently pages the file window in the right
-direction — the rendering layer and the virtual buffer working as one.
+Scrolling is just changing **`WINROW`** — the cursor line's row within the
+window — and bringing the screen back into agreement.  Four video keys do it
+(WM.HLP's wording is "file up/down", meaning the *text* moves on the glass):
+
+| Key | Name | Effect on `WINROW` |
+|-----|------|--------------------|
+| `^Z` | file up 1 line | `WINROW -= n` (cursor line moves up; a new line appears at the bottom) |
+| `^W` | file down 1 line | `WINROW += n` (cursor line moves down; an earlier line appears at the top) |
+| `^C` | file up a screen | `WINROW += WINROW+BOTROWS` then page forward (`MVLINED`) |
+| `^R` | file down a screen | `WINROW := TXTROWS-1` (cursor to the bottom), scroll back a page |
+
+The interesting part is *how the glass is updated*, and the two directions are
+**not symmetric** — because a CRT terminal can only scroll one way cheaply.
+
+**Scrolling forward (`^Z`, text moves up).**  A line feed at the bottom row
+makes the terminal scroll up by itself, so WordMaster does an **incremental**
+update: it walks the cursor down a line (re-`MEASURE`-ing), and when the cursor
+would leave the top it rolls the screen and paints *only the newly exposed
+bottom line* — no full repaint:
+
+```asm
+KEYZ:                          ; ^Z
+	...
+ZSTEP:
+	LDA	WINROW
+	DCR	A
+	JP	ZROLL          ; cursor still inside the window -> just step down
+	CALL	RPEEKX
+	MVI	A,1H
+	CALL	MOVEDN         ; move the cursor down one line
+	CALL	MEASURE
+	CC	SETRDRW
+	JMP	ZSTEP
+ZROLL:                          ; cursor hit the top: roll the screen
+	CALL	REDRAWQ
+	...
+	LHLD	OLDROW
+	CALL	GOROW          ; go to the old cursor row
+	...                    ; paint just the one new bottom line (RGET -> CONOUT)
+	CALL	FEEDNL         ; emit the LF that scrolls the terminal up
+	CALL	DECWROW        ; WINROW--
+```
+
+**Scrolling backward (`^W`/`^R`, text moves down).**  No common terminal can
+insert a line at the *top*, so there is no cheap trick: `^W` just bumps
+`WINROW` and asks for a full repaint —
+
+```asm
+KEYW:                          ; ^W
+	CALL	GETREP
+WSCRL:
+	LXI	H,WINROW
+	ADD	M
+	MOV	M,A            ; WINROW += count
+	JMP	MRKDRAW          ; SETRDRW + DSPADJ -> REFRESH repaints the body
+```
+
+So `^Z` is light and `^W` is heavy; that asymmetry is a direct consequence of
+1978 terminal hardware, not a quirk of the editor.
+
+**Cursor-driven scrolling.**  Moving the cursor (`^E`/`^X`, or any edit) doesn't
+call these handlers at all — it just changes the text/cursor, and the next
+`REFRESH` notices via `LAYOUT`/`SCRLFIX` that the cursor row no longer fits and
+scrolls the window to follow (forward incrementally with `FEEDNL`, backward by
+repainting).  `WINROW` going negative is the "cursor scrolled off the top"
+signal that `SCRLFIX` reconciles.
+
+**Past the in-RAM window.**  Any of these can scroll beyond the buffered text.
+When that happens `SCRLST` repositions the cursor and calls `PAGEDIR`, which
+`REWIND`s text back from `OUTFCB` (scrolling backward) or `FILLBUF`s more from
+the input file (scrolling forward).  So scrolling a 100 KB file in 8 KB of RAM
+just works — the rendering layer and the virtual buffer acting as one.
 
 ---
 

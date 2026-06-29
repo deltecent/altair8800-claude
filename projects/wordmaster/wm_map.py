@@ -546,6 +546,10 @@ LABELS = {
     0x06E5: 'QXLOOP',   # QX macro replay loop: run the Q-buffer through CMDISP once
     0x06F8: 'QXNEXT',   # restore the count and repeat the QX macro CMDCNT times
     0x070E: 'QXERR',    # ' QX?' macro error
+    0x138A: 'ZSTEP',    # ^Z: step the cursor down a line until it reaches the window top
+    0x13A2: 'ZROLL',    # ^Z: roll the screen up and paint the new bottom line
+    0x140C: 'WSCRL',    # ^W: add the count to WINROW
+    0x143F: 'MRKDRAW',  # flag a body redraw + scroll fixup (SETRDRW + DSPADJ)
     0x04DE: 'CMDPRMT',  # CMDLP: prompt '*' and read a command line
     0x054E: 'CMDSCAN',  # CMDISP: parse one command (clear count, skip spaces, read letter)
     0x0627: 'CMDDONE',  # CMDISP: command finished -> restore and return
@@ -747,14 +751,10 @@ LOCAL_DESCS = {
     0x132E: "clamp the up-move row to 0",
     0x1332: "reposition to the target row / column",
     0x1362: "^^ repeat: go to the bottom of the screen",
-    0x138A: "^Z: roll the cursor up a line, scroll if at top",
-    0x13A2: "scroll up and paint the new bottom line",
     0x13BD: "paint the new bottom line (before the cursor)",
     0x13D3: "paint the new bottom line (after the cursor)",
     0x13EA: "finish the ^Z scroll; adjust WINROW",
     0x1401: "negate the count for a ^W scroll",
-    0x140C: "^W: add the count to WINROW",
-    0x143F: "request a redraw and set DSPADJ",
     0x145D: "^\\ : delete one char back first",
     0x1469: "^\\ : delete back over the word",
     0x147F: "^T: delete the whitespace at the cursor",

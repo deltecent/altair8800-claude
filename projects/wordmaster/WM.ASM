@@ -3102,19 +3102,21 @@ KEYZ:
 	JNC	L1401
 	CALL	DRWFLAG
 	JZ	L1401
-;^Z: roll the cursor up a line, scroll if at top
-L138A:
+
+;^Z: step the cursor down a line until it reaches the window top
+ZSTEP:
 	LDA	WINROW
 	DCR	A
-	JP	L13A2
+	JP	ZROLL
 	CALL	RPEEKX
 	MVI	A,1H
 	CALL	MOVEDN
 	CALL	MEASURE
 	CC	SETRDRW
-	JMP	L138A
-;scroll up and paint the new bottom line
-L13A2:
+	JMP	ZSTEP
+
+;^Z: roll the screen up and paint the new bottom line
+ZROLL:
 	CALL	REDRAWQ
 	XRA	A
 	STA	ROWTMP
@@ -3169,17 +3171,18 @@ L1401:
 	CALL	GETREP
 	CMA
 	INR	A
-	JMP	L140C
+	JMP	WSCRL
 
 ;^W
 KEYW:
 	CALL	GETREP
+
 ;^W: add the count to WINROW
-L140C:
+WSCRL:
 	LXI	H,WINROW
 	ADD	M
 	MOV	M,A
-	JMP	L143F
+	JMP	MRKDRAW
 
 ;^R
 KEYR:
@@ -3210,8 +3213,9 @@ KEYC:
 	DAD	D
 	XRA	A
 	CALL	MVLINED
-;request a redraw and set DSPADJ
-L143F:
+
+;flag a body redraw + scroll fixup (SETRDRW + DSPADJ)
+MRKDRAW:
 	CALL	SETRDRW
 	MVI	A,0FFH
 	STA	DSPADJ
