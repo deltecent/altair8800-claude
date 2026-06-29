@@ -10,7 +10,7 @@ This is the simdrive port of the cpm_sim build_np.py.  Differences:
 
 Self-contained: all sources live in ./src/.  Run from this directory:
 
-    ../simdrive/run build_np.py
+    ../../simdrive/run build_np.py
 """
 import os
 import re
@@ -19,7 +19,7 @@ import sys
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, os.path.join(HERE, "..", "simdrive"))
+sys.path.insert(0, os.path.join(HERE, "..", "..", "simdrive"))
 from simdrive import AltairSim, crlf
 
 SRC = os.path.join(HERE, "src")

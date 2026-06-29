@@ -5,10 +5,10 @@ Boots NOTEPAD on a small file, renders the VT100 screen, drives keystrokes, and
 checks the screen + save round-trips -- the same assertions as the cpm_sim
 smoke_np.py, but driven through the real simulator.
 
-Build first:  ../simdrive/run build_np.py
-Then run:     ../simdrive/run smoke_np.py
+Build first:  ../../simdrive/run build_np.py
+Then run:     ../../simdrive/run smoke_np.py
 
-Two simulator capabilities make full-screen driving work (see ../SIMULATOR.md):
+Two simulator capabilities make full-screen driving work (see ../../SIMULATOR.md):
   * enable_dsr() answers the editor's ESC[6n terminal-size probe
   * run_until_quiet() waits for the screen to settle after each keystroke
 A slow throttle (smoke.ini: 10K/1) widens the editor's per-character input
@@ -20,7 +20,7 @@ import io
 import shutil
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, os.path.join(HERE, "..", "simdrive"))
+sys.path.insert(0, os.path.join(HERE, "..", "..", "simdrive"))
 from simdrive import AltairSim
 from vt100 import VT100
 

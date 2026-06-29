@@ -7,8 +7,8 @@ the cpm_sim `notepad/build_np.py` to the SIMH-backed driver.
 ## Build and test
 
 ```bash
-../simdrive/run build_np.py     # build NOTEPAD.COM (M80/L80), full speed
-../simdrive/run smoke_np.py     # 46-assertion full-screen smoke test, slow throttle
+../../simdrive/run build_np.py     # build NOTEPAD.COM (M80/L80), full speed
+../../simdrive/run smoke_np.py     # 46-assertion full-screen smoke test, slow throttle
 ```
 
 `build_np.py` produces `NOTEPAD.COM` (10240 bytes) and `NOTEPAD.SYM` here,

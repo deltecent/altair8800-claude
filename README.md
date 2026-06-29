@@ -56,9 +56,9 @@ with AltairSim("altair8800.ini", cwd="myproject") as sim:
 | `simdrive/simdrive.py` | the `AltairSim` driver |
 | `simdrive/vt100.py` | screen emulator for full-screen (editor) output |
 | `simdrive/run` | run a script with the venv interpreter |
-| `simdrive/project_template/` | starting point for a new project |
+| `projects/project_template/` | starting point for a new project |
 | `simdrive/examples/` | runnable `hello_asm` / `breakpoint` / `smoke_test` |
-| `notepad/` | a real project: builds NOTEPAD.COM (M80/L80) and runs a 46-assertion full-screen smoke test |
+| `projects/notepad/` | a real project: builds NOTEPAD.COM (M80/L80) and runs a 46-assertion full-screen smoke test |
 | `control.exp`, `boot_cpm.exp` | standalone `expect` scripts (boot / quit, boot CP/M) |
 | `make_pdfs.sh` | render the Markdown docs to PDF |
 
@@ -73,7 +73,7 @@ with AltairSim("altair8800.ini", cwd="myproject") as sim:
   `S`/`N`/`C` (step / step-over / continue), `REG` / `M` / `E` / history.
 - **Full-screen programs** — `enable_dsr` answers the editor's terminal-size
   probe and `run_until_quiet` waits for the screen to settle, so screen editors
-  can be driven and asserted on via `vt100.py` (see `notepad/smoke_np.py`).
+  can be driven and asserted on via `vt100.py` (see `projects/notepad/smoke_np.py`).
 
 See **`SIMULATOR.md`** for the complete reference, including the known
 shared-console limitation (and why there are separate `cont()` / `resume()`
@@ -83,10 +83,27 @@ methods) and how to drive full-screen programs.
 
 ```bash
 cd altair8800-claude
-cp -R simdrive/project_template myproject
-cp /path/to/bootable.DSK myproject/CPM22-8MB-56K-SIM.DSK
-# edit myproject/CLAUDE.md and PROJECT.md, then write driver/test scripts there
+cp -R projects/project_template projects/myproject
+cp /path/to/bootable.DSK projects/myproject/CPM22-8MB-56K-SIM.DSK
+# edit projects/myproject/CLAUDE.md and PROJECT.md, then write driver/test scripts there
 ```
 
-Run project scripts with `../simdrive/run myscript.py` so `simdrive` is
-importable and the sim's `cwd` is your project directory.
+## Working on a project
+
+Each project lives in its own directory under `projects/` and carries its own
+`CLAUDE.md`. **Launch Claude Code from the project directory**, not the repo
+root, so that project's `CLAUDE.md` is loaded automatically and the relative
+paths resolve:
+
+```bash
+cd altair8800-claude/projects/notepad
+claude
+```
+
+From there, run project scripts with `../../simdrive/run myscript.py` so
+`simdrive` is importable and the sim's `cwd` is your project directory:
+
+```bash
+../../simdrive/run build_np.py     # build
+../../simdrive/run smoke_np.py     # test
+```

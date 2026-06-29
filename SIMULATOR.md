@@ -17,7 +17,7 @@ The `altair8800` binary is found on your `PATH` by default (override with the
 - **Screen emulator:** `simdrive/vt100.py` (host-side post-processor, unchanged from `cpm_sim`)
 - **Setup:** `setup.sh` — creates `simdrive/.venv` with `pexpect` (run once)
 - **Interpreter:** `simdrive/.venv`; run scripts with `simdrive/run`
-- **Project template:** `simdrive/project_template/`
+- **Project template:** `projects/project_template/`
 - **Examples:** `simdrive/examples/` (`hello_asm.py`, `breakpoint.py`, `smoke_test.py`)
 
 > **Not limited to 88-DCDD / 88-2SIO.** The boot device, console board, and
@@ -256,7 +256,7 @@ point the guest console can move to its own channel and the workaround goes away
 
 A full-screen CP/M program (a screen editor) never returns to `A0>` while
 running and addresses the cursor with escape sequences. Three things make it
-drivable; `notepad/smoke_np.py` is a complete worked example.
+drivable; `projects/notepad/smoke_np.py` is a complete worked example.
 
 **1. Capture the screen.** Pass an `io.StringIO` as `logfile` so all console
 output is teed to it, then feed it to the bundled `VT100` to get a rendered
@@ -297,7 +297,7 @@ full-screen analog of `cmd`'s "wait for the prompt".
   tail then leaks in as typed text). A slow throttle (`set throttle 10K/1`)
   widens the window so input arrives intact. Use the **opposite** for builds:
   run M80/L80/ASM **unthrottled** (full host speed) since they take no console
-  input mid-run — see `notepad/altair8800.ini` (build) vs `notepad/smoke.ini`
+  input mid-run — see `projects/notepad/altair8800.ini` (build) vs `projects/notepad/smoke.ini`
   (test).
 
 - **Remap WRU if the program needs `^E`.** The simulator's interrupt-to-`sim>`
@@ -403,7 +403,7 @@ yourself. R/W themselves transfer raw bytes (no translation).
 Write tests as plain Python scripts that boot a fresh disk, build/run the
 program, and assert on what it produced — the same pattern as `cpm_sim`. A simple
 line-oriented example is `examples/smoke_test.py`; a full-screen example driving
-a 46-assertion editor suite is `notepad/smoke_np.py`. The four ways to observe
+a 46-assertion editor suite is `projects/notepad/smoke_np.py`. The four ways to observe
 the guest:
 
 1. **Console text** — assert on `cmd(...)` / `send_expect(...)` output directly.
@@ -428,7 +428,7 @@ non-zero on failure so it composes with `&&`/CI.
 ## Creating a new project
 
 ```bash
-cp -R simdrive/project_template myproject
+cp -R projects/project_template projects/myproject
 cp /path/to/bootable.DSK myproject/CPM22-8MB-56K-SIM.DSK
 # edit myproject/CLAUDE.md and PROJECT.md
 ```

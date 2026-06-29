@@ -5,14 +5,14 @@ A CP/M project driven through the **SIMH `altair8800` simulator** via `simdrive`
 ## How this project is driven
 
 All interaction goes through the real simulator — no DSK-image surgery. The
-`simdrive` driver (`../simdrive/simdrive.py`) boots CP/M, types at the console,
+`simdrive` driver (`../../simdrive/simdrive.py`) boots CP/M, types at the console,
 and uses the **R** / **W** utilities to move files between this directory (the
 host) and the CP/M disk.
 
 Run any driver script with the bundled interpreter:
 
 ```bash
-../simdrive/run myscript.py    # = the venv python, with simdrive importable
+../../simdrive/run myscript.py    # = the venv python, with simdrive importable
 ```
 
 ## Files here
@@ -30,4 +30,4 @@ Run any driver script with the bundled interpreter:
 3. `W` results (`.COM`, `.PRN`, `.SYM`) back to the host to inspect.
 4. Debug with `^E` → breakpoints / `S` / `N` / `C` / `REG` / `M` (see SIMULATOR.md).
 
-See `../SIMULATOR.md` for the full API and toolchain rules.
+See `../../SIMULATOR.md` for the full API and toolchain rules.
