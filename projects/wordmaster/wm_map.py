@@ -349,6 +349,24 @@ LABELS = {
     0x1AAE: 'PAGEWIN',  # page the window in the DIRFLG direction up to the margin
     0x1ABE: 'PGNEED',   # CY if the active edge is within PGMARGN of the buffer end
     0x2730: 'PGMARGN',  # paging low-water margin in 256-byte pages (read x256 via 272F)
+    # --- MEASURE layout-snapshot variables (see MEASURE block comment) ------
+    0x2687: 'BOTROWS',  # screen rows from the cursor line down to the window bottom
+    0x2689: 'WINBOT',   # buffer address of the last visible char (window bottom)
+    0x268B: 'WINAFT',   # buffer address of the first after-cursor char shown
+    0x268D: 'LINTOP',   # the cursor line's top screen row (scroll/feed target)
+    0x2691: 'CURSPOS',  # measured cursor screen position (col,row) for GOROW
+    0x2693: 'MCROWP',   # previous MCROW (REFRESH compares it to detect row changes)
+    0x2695: 'MCROW',    # measured cursor-line row (end of the cursor's line)
+    # --- residual display flags --------------------------------------------
+    0x2749: 'SCRGATE',  # screen auto-config gate (nonzero => skip F7FFH detection)
+    0x26A8: 'LPONCE',   # CMDLP one-shot: first-iteration init flag
+    # --- disk record-position marks (maintained by 1D9B) -------------------
+    0x2720: 'OUTREC',   # output-file record write position (high-water)
+    0x2722: 'SRCREC',   # source-file record read position (low-water)
+    0x2724: 'BAKREC',   # backup-file record read position (low-water)
+    # --- scratch paging counts (computed at INIT) --------------------------
+    0x272B: 'PGSCALE',  # memory-scaled paging count ((BUFEND>>11)+2)&3C
+    0x272E: 'PGSCAL2',  # = PGSCALE*2 (used by SPILL's record arithmetic)
 }
 
 LINE_COMMENTS = {}
@@ -607,16 +625,15 @@ BLOCK_COMMENTS = {
              "REFRESH and the scroll commands.  Driven by WINROW (the cursor line's\n"
              "row in the window) and MEASCUR (the cursor's row/column within its\n"
              "line).  It also bumps the PAGEOUT write-limit (L2745) up to the\n"
-             "window top so visible text is never spilled to disk.\n"
-             "The snapshot vars it writes are left as Lxxxx (verified roles, names\n"
-             "withheld to avoid over-precision):\n"
-             "  2687 -- screen rows from the cursor line to the window bottom\n"
-             "  2689 -- buffer address of the last visible char (window bottom)\n"
-             "  268B -- buffer address of the first after-cursor char shown\n"
-             "  268D -- row offset of the window's top line\n"
-             "  2691 -- cursor line's start screen position (fed to GOROW)\n"
-             "  2695 -- measured cursor row/col; 2693 keeps its previous value so\n"
-             "          REFRESH can tell when the cursor row changed (-> reposition)"),
+             "window top so visible text is never spilled to disk.  The layout-\n"
+             "snapshot variables it fills (read by REFRESH and the scroll commands):\n"
+             "  BOTROWS -- screen rows from the cursor line to the window bottom\n"
+             "  WINBOT  -- buffer address of the last visible char (window bottom)\n"
+             "  WINAFT  -- buffer address of the first after-cursor char shown\n"
+             "  LINTOP  -- the cursor line's top screen row (scroll/feed target)\n"
+             "  CURSPOS -- the cursor's measured screen position (col,row), to GOROW\n"
+             "  MCROW   -- the measured cursor-line row; MCROWP keeps its previous\n"
+             "             value so REFRESH can tell when it changed (-> reposition)"),
     0x1674: ("LAYOUT -- run MEASURE and, if the cursor line does not fit, scroll\n"
              "the window (adjusting WINROW) until it does, then clear REDRAW.  FATAL\n"
              "'FILE LINE LONGER THAN ENTIRE SCRN ???' if a single line is taller\n"
@@ -711,12 +728,17 @@ BLOCK_COMMENTS = {
              "(FATAL 'NOT ENOUGH MEM' if the buffer would be too small).  It then\n"
              "derives the memory-scaled paging-tuning constants from the buffer\n"
              "size: BUFLO (1024 reserve), BUFHI (1024/2048 fill target), IOBATCH\n"
-             "(8/16 records per batch) and the scratch counts L272B/L272C(=8)/L272E\n"
-             "(=2*L272B)/L2730(=max(L272B,8)) used by SPILL/READAH arithmetic.\n"
+             "(8/16 records per batch), PGSCALE and PGSCAL2 (=2*PGSCALE) used by\n"
+             "SPILL/READAH arithmetic, PGMARGN (=max(PGSCALE,8)) and the write-only\n"
+             "L272C(=8).\n"
              "Finally it builds the FCBs (OUTFCB = copy of the source FCB at 005C,\n"
              "BAKFCB = WMBACKUP$$$, DSTDRV if the output drive differs), opens the\n"
              "source (NEWFIL + 'NEW FILE' if absent), FILLBUFs the start of the\n"
              "file, and drops into CMDLP."),
+    0x269D: ("L269D / L26A4 / L26A6 -- vestigial display flags: each is only ever\n"
+             "read (and self-cleared) but never set, so all three are always 0.\n"
+             "L269D being 0 makes DRWFLAG's AND always 0; the L26A4 (char-at-cursor)\n"
+             "and L26A6 (bottom-row) tests at 1175/1209 therefore never fire."),
     0x04B9: ("CMDLP -- the top-level command loop.  Reloads the stack from SAVSP (so\n"
              "any ABORT lands back here), re-pushes itself as the return address,\n"
              "checks for a pending ^C (CKBRK), CMDINI-resets the scan window, prompts\n"

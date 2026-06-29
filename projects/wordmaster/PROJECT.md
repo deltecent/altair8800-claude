@@ -117,17 +117,21 @@ Named so far (all in `wm_map.py`, verified by access-site analysis):
   (parse filename) and `WRBLK`
 - **Scroll-step paging layer**: `SCRLST` `MKROOM` `PAGEWIN` `PGNEED` (+ margin
   `PGMARGN`) — ties cursor movement / whole-file search to disk paging
+- **MEASURE snapshot vars**: `BOTROWS` `WINBOT` `WINAFT` `LINTOP` `CURSPOS`
+  `MCROW`/`MCROWP` (roles in the `MEASURE` comment)
+- **Residual flags / record marks**: `SCRGATE` `LPONCE`; disk record marks
+  `OUTREC` `SRCREC` `BAKREC`; scratch paging counts `PGSCALE` `PGSCAL2`.
+  `269D`/`26A4`/`26A6` are vestigial (always 0 — noted at `L269D`)
 
 The virtual-buffer model (window of the file in RAM, spilled to / re-read from
 `OUTFCB`, filled from the source/backup files) is written up in the `PAGEOUT`
 block comment in `wm_map.py`.
 
-Not yet named (need deeper, slower routine-level tracing; left as `Lxxxx` to
-avoid mislabeling): the MEASURE snapshot vars (`2687`/`2689`/`268B`/`268D`/
-`2691`/`2693`/`2695`, roles in the `MEASURE` comment); the remaining display
-flags (`269D`/`26A4`/`26A6`/`26A8`/`2749`); the record-position marks
-(`2720`/`2722`/`2724`) and the scratch paging constants (`272B`/`272C`/`272E`,
-described in the `INIT` comment).
+Essentially everything reachable is now named or documented.  A few cells stay
+`Lxxxx` on purpose: `269D`/`26A4`/`26A6` (vestigial, always 0 — noted at
+`L269D`), `272C` (write-only constant), `26CD` (an FCB-adjacent record base set
+by data copies, role unconfirmed), and the handful of register-snapshot
+temporaries inside the layout routines.
 
 ## Ready prompt
 

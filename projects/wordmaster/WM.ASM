@@ -200,8 +200,9 @@ L0269:
 ;(FATAL 'NOT ENOUGH MEM' if the buffer would be too small).  It then
 ;derives the memory-scaled paging-tuning constants from the buffer
 ;size: BUFLO (1024 reserve), BUFHI (1024/2048 fill target), IOBATCH
-;(8/16 records per batch) and the scratch counts L272B/L272C(=8)/L272E
-;(=2*L272B)/L2730(=max(L272B,8)) used by SPILL/READAH arithmetic.
+;(8/16 records per batch), PGSCALE and PGSCAL2 (=2*PGSCALE) used by
+;SPILL/READAH arithmetic, PGMARGN (=max(PGSCALE,8)) and the write-only
+;L272C(=8).
 ;Finally it builds the FCBs (OUTFCB = copy of the source FCB at 005C,
 ;BAKFCB = WMBACKUP$$$, DSTDRV if the output drive differs), opens the
 ;source (NEWFIL + 'NEW FILE' if absent), FILLBUFs the start of the
@@ -251,7 +252,7 @@ L02AF:
 	MOV	M,B
 	INR	A
 L02C7:
-	LXI	H,L2749
+	LXI	H,SCRGATE
 	MOV	M,A
 	LDA	3H
 	ANI	3H
@@ -320,9 +321,9 @@ L0345:
 	INR	A
 	ANI	3CH
 	MOV	B,A
-	STA	L272B
+	STA	PGSCALE
 	RLC
-	STA	L272E
+	STA	PGSCAL2
 	MOV	A,B
 	CPI	BS
 	JNC	L035E
@@ -474,7 +475,7 @@ CMDLP:
 	PUSH	H
 	CALL	CKBRK
 	CALL	CMDINI
-	LXI	H,L26A8
+	LXI	H,LPONCE
 	MOV	A,M
 	ORA	A
 	JNZ	L04DE
@@ -2050,9 +2051,9 @@ REFRESH:
 L0F54:
 	CALL	LAYOUT
 L0F57:
-	LDA	L2693
-	LHLD	L2695
-	SHLD	L2693
+	LDA	MCROWP
+	LHLD	MCROW
+	SHLD	MCROWP
 	CMP	L
 	CNZ	L1358
 L0F64:
@@ -2088,7 +2089,7 @@ L0FA4:
 	LDA	CURLOK
 	ORA	A
 	JNZ	L1039
-	LHLD	L2691
+	LHLD	CURSPOS
 	CALL	GOROW
 	CALL	RGET0
 	CALL	RPOLL
@@ -2114,7 +2115,7 @@ L0FD0:
 L0FE5:
 	PUSH	D
 	XCHG
-	LHLD	L2689
+	LHLD	WINBOT
 	CALL	CMP16
 	XCHG
 	POP	D
@@ -2588,7 +2589,7 @@ L1358:
 	RET
 L1362:
 	PUSH	D
-	LHLD	L2687
+	LHLD	BOTROWS
 	DCX	H
 	PUSH	H
 	CALL	L0774
@@ -2625,10 +2626,10 @@ L13A2:
 	LHLD	OLDROW
 	CALL	GOROW
 	LDA	CURROW
-	LXI	H,L268D
+	LXI	H,LINTOP
 	ADD	M
 	MOV	D,A
-	LHLD	L268B
+	LHLD	WINAFT
 	CALL	L18A3
 L13BD:
 	CALL	RGET
@@ -2655,8 +2656,8 @@ L13EA:
 	SHLD	OLDROW
 	CALL	FEEDNL
 	CALL	L1659
-	LDA	L268D
-	LXI	H,L2693
+	LDA	LINTOP
+	LXI	H,MCROWP
 L13FC:
 	CMA
 	INR	A
@@ -2695,7 +2696,7 @@ KEYC:
 	CALL	RPEEKX
 	LHLD	WINROW
 	XCHG
-	LHLD	L2687
+	LHLD	BOTROWS
 	DAD	D
 	XRA	A
 	CALL	L074E
@@ -2833,7 +2834,7 @@ L1530:
 	CZ	SETRDRW
 INSCHR:
 	PUSH	PSW
-	LHLD	L2691
+	LHLD	CURSPOS
 	CALL	GOROW
 	POP	PSW
 	PUSH	D
@@ -2870,7 +2871,7 @@ L1579:
 L1583:
 	PUSH	H
 	CALL	L1856
-	SHLD	L2691
+	SHLD	CURSPOS
 	LHLD	CURROW
 	SHLD	SAVROW
 	POP	H
@@ -3021,7 +3022,7 @@ L1680:
 	DB	'FILE LINE LONGER THAN ENTIRE SCRN ???',0H
 L16A9:
 	LDA	SCRNOK
-	LXI	H,L268D
+	LXI	H,LINTOP
 	ANA	M
 	JZ	L1671
 	LDA	SAVROW
@@ -3050,7 +3051,7 @@ FEEDNL:
 	JP	L16E8
 	INR	M
 L16E8:
-	LXI	H,L268D
+	LXI	H,LINTOP
 	CMP	M
 	JC	FEEDNL
 	RET
@@ -3095,16 +3096,15 @@ L1722:
 ;REFRESH and the scroll commands.  Driven by WINROW (the cursor line's
 ;row in the window) and MEASCUR (the cursor's row/column within its
 ;line).  It also bumps the PAGEOUT write-limit (L2745) up to the
-;window top so visible text is never spilled to disk.
-;The snapshot vars it writes are left as Lxxxx (verified roles, names
-;withheld to avoid over-precision):
-;  2687 -- screen rows from the cursor line to the window bottom
-;  2689 -- buffer address of the last visible char (window bottom)
-;  268B -- buffer address of the first after-cursor char shown
-;  268D -- row offset of the window's top line
-;  2691 -- cursor line's start screen position (fed to GOROW)
-;  2695 -- measured cursor row/col; 2693 keeps its previous value so
-;          REFRESH can tell when the cursor row changed (-> reposition)
+;window top so visible text is never spilled to disk.  The layout-
+;snapshot variables it fills (read by REFRESH and the scroll commands):
+;  BOTROWS -- screen rows from the cursor line to the window bottom
+;  WINBOT  -- buffer address of the last visible char (window bottom)
+;  WINAFT  -- buffer address of the first after-cursor char shown
+;  LINTOP  -- the cursor line's top screen row (scroll/feed target)
+;  CURSPOS -- the cursor's measured screen position (col,row), to GOROW
+;  MCROW   -- the measured cursor-line row; MCROWP keeps its previous
+;             value so REFRESH can tell when it changed (-> reposition)
 MEASURE:
 	PUSH	B
 	PUSH	D
@@ -3112,20 +3112,20 @@ MEASURE:
 	LHLD	CURROW
 	PUSH	H
 	XRA	A
-	STA	L268D
+	STA	LINTOP
 	LDA	WINROW
 	DCR	A
 	CALL	SETROW
 	INR	A
 	JC	L1785
 	LXI	H,0H
-	SHLD	L2687
+	SHLD	BOTROWS
 	SHLD	CURROW
 	LHLD	WINROW
 	CALL	MEASCUR
-	SHLD	L2691
+	SHLD	CURSPOS
 	MOV	A,D
-	STA	L268D
+	STA	LINTOP
 	LHLD	CURROW
 	SHLD	SAVROW
 	LHLD	L2756
@@ -3137,13 +3137,13 @@ MEASURE:
 	CALL	L178C
 	XCHG
 	LHLD	CURROW
-	SHLD	L2695
+	SHLD	MCROW
 	XCHG
 	CALL	L179E
-	SHLD	L2689
+	SHLD	WINBOT
 	CALL	L1899
-	SHLD	L268B
-	LDA	L2695
+	SHLD	WINAFT
+	LDA	MCROW
 	CALL	SETROW
 L1785:
 	POP	H
@@ -3197,7 +3197,7 @@ L17DE:
 	RNZ
 L17E3:
 	PUSH	H
-	LXI	H,L2687
+	LXI	H,BOTROWS
 	INR	M
 	POP	H
 	RET
@@ -3360,7 +3360,7 @@ POLLKEY:
 	PUSH	D
 	PUSH	H
 L18C1:
-	LDA	L2749
+	LDA	SCRGATE
 	ORA	A
 	JNZ	L18DD
 	CALL	SCRINIT
@@ -3392,14 +3392,14 @@ L18DD:
 ;IOBYTE (0003H); ordinary serial-terminal systems leave it nonzero,
 ;skipping auto-config and using the install-patched SCRNHT/SCRNWID.
 SCRINIT:
-	LDA	L2749
+	LDA	SCRGATE
 	ORA	A
 	RNZ
 	LDA	0F7FFH
 	LXI	H,TERMID
 	CMP	M
 	RZ
-	LDA	L2749
+	LDA	SCRGATE
 	ORA	A
 	RNZ
 	CALL	SETRDRW
@@ -3407,7 +3407,7 @@ SCRINIT:
 	LXI	H,L25A9
 	SHLD	L25A7
 L1901:
-	LDA	L2749
+	LDA	SCRGATE
 	ORA	A
 	RNZ
 	LDA	0F7FFH
@@ -3641,7 +3641,7 @@ SPILL:
 	LXI	H,L275F
 	INR	M
 	MOV	B,M
-	LXI	H,L272E
+	LXI	H,PGSCAL2
 	XRA	A
 L1AEF:
 	ADD	M
@@ -3689,7 +3689,7 @@ PAGEOUT:
 	PUSH	H
 	LHLD	L26CD
 	XCHG
-	LHLD	L2720
+	LHLD	OUTREC
 	CALL	CMP16
 	POP	H
 	LXI	D,OUTFCB
@@ -3699,9 +3699,9 @@ PAGEOUT:
 L1B2B:
 	CALL	WRRECP
 	XCHG
-	LHLD	L2720
+	LHLD	OUTREC
 	INX	H
-	SHLD	L2720
+	SHLD	OUTREC
 	XCHG
 	INR	B
 L1B38:
@@ -3776,7 +3776,7 @@ L1B9B:
 	RET
 L1BA5:
 	PUSH	H
-	LHLD	L2722
+	LHLD	SRCREC
 	XCHG
 	CALL	L1DE3
 	CALL	CMP16
@@ -3787,7 +3787,7 @@ L1BA5:
 	JMP	L1BE2
 L1BBD:
 	PUSH	H
-	LHLD	L2724
+	LHLD	BAKREC
 	XCHG
 	CALL	L1DE3
 	CALL	CMP16
@@ -3799,9 +3799,9 @@ L1BBD:
 L1BD5:
 	CALL	WRRECP
 	PUSH	H
-	LHLD	L2724
+	LHLD	BAKREC
 	DCX	H
-	SHLD	L2724
+	SHLD	BAKREC
 	POP	H
 	INR	B
 L1BE2:
@@ -4081,29 +4081,29 @@ L1D9B:
 	LHLD	L26CD
 	DAD	D
 	XCHG
-	LHLD	L2720
+	LHLD	OUTREC
 	CALL	CMP16
 	XCHG
 	JNC	L1DB7
-	SHLD	L2720
+	SHLD	OUTREC
 L1DB7:
 	LXI	H,GAPEND
 	CALL	L1DF4
 	CALL	L1DE3
 	CALL	L1F7C
 	XCHG
-	LHLD	L2722
+	LHLD	SRCREC
 	CALL	CMP16
 	XCHG
 	JC	L1DD1
-	SHLD	L2722
+	SHLD	SRCREC
 L1DD1:
 	XCHG
-	LHLD	L2724
+	LHLD	BAKREC
 	CALL	CMP16
 	XCHG
 	JC	L1DDF
-	SHLD	L2724
+	SHLD	BAKREC
 L1DDF:
 	POP	PSW
 	JMP	L1FCC
@@ -5499,13 +5499,13 @@ CURCOL:
 	DB	0AH	;.
 WINROW:
 	DB	0CDH,0C9H	;..
-L2687:
+BOTROWS:
 	DB	2AH,0C9H	;*.
-L2689:
+WINBOT:
 	DB	11H,5CH	;.\
-L268B:
+WINAFT:
 	DB	0H,6H	;..
-L268D:
+LINTOP:
 	DB	9H,1AH	;..
 
 ;SAVROW -- a saved snapshot of CURROW.  CURROW is copied here before
@@ -5519,11 +5519,11 @@ SAVROW:
 ;the next tab stop.
 GOALCOL:
 	DB	3FH	;?
-L2691:
+CURSPOS:
 	DB	0CAH,3DH	;.=
-L2693:
+MCROWP:
 	DB	29H,0FEH	;).
-L2695:
+MCROW:
 	DB	24H,0CAH	;$.
 OLDROW:
 	DB	3DH,29H	;=)
@@ -5537,6 +5537,11 @@ SCRNOK:
 	DB	13H	;.
 CURLOK:
 	DB	5H	;.
+
+;L269D / L26A4 / L26A6 -- vestigial display flags: each is only ever
+;read (and self-cleared) but never set, so all three are always 0.
+;L269D being 0 makes DRWFLAG's AND always 0; the L26A4 (char-at-cursor)
+;and L26A6 (bottom-row) tests at 1175/1209 therefore never fire.
 L269D:
 	DB	0C2H	;.
 
@@ -5571,7 +5576,7 @@ L26A6:
 ;operation (flushing the input buffer); the ^C edit command clears it.
 BRKFLG:
 	DB	8H	;.
-L26A8:
+LPONCE:
 	DB	30H,1AH	;0.
 L26AA:
 	DB	0FEH	;.
@@ -5609,23 +5614,23 @@ NEWFIL:
 	DB	19H	;.
 L271E:
 	DB	22H,1BH	;".
-L2720:
+OUTREC:
 	DB	26H,11H	;&.
-L2722:
+SRCREC:
 	DB	0H,3H	;..
-L2724:
+BAKREC:
 	DB	19H,22H	;."
 BUFLO:
 	DB	40H,26H	;@&
 BUFHI:
 	DB	11H,0H,3H	;...
-L272B:
+PGSCALE:
 	DB	19H	;.
 L272C:
 	DB	23H	;#
 IOBATCH:
 	DB	22H	;"
-L272E:
+PGSCAL2:
 	DB	4BH	;K
 L272F:
 	DB	30H	;0
@@ -5679,7 +5684,7 @@ L2745:
 	DB	7EH,0CDH	;~.
 L2747:
 	DB	36H,27H	;6'
-L2749:
+SCRGATE:
 	DB	0DH	;.
 TERMID:
 	DB	0C2H	;.
