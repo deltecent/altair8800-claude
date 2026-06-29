@@ -40,9 +40,31 @@ seeds / labels / region overrides, and `disasm.py` emits the `.ASM`.
 
 ## Trace status
 
-- code coverage: ~82.7% reachable (rest is data: strings, tables, work area)
+- code coverage: ~82.9% reachable (rest is data: strings, tables, work area)
 - `INLINE_CALLS` handles `1FD0` (BDOS call with an inline function-number byte)
 - `25A7..29B8` is the working-variable / buffer area (emitted as `DB`)
+- `29D5` (`TXTBUF`) is the text-buffer start, not code; rest of file = sector tail
+
+## Annotation status
+
+Named so far (all in `wm_map.py`, verified by access-site analysis):
+
+- **I/O & helpers**: `CONOUT` `CRLF` `PUTSTR` `DECOUT` `GETKEY` `COLADV`
+  `LDHLI` `ADDAHL` `CMP16` `PEEKL`
+- **Error/abort**: `BDOSFN` `FATAL` `ABORT` `SAVSP` `BRKFLG`
+- **File ops**: `OPENF` `CLOSEF` `DELF` `MAKEF` `RENF`
+- **Key dispatch**: `KEYDISP` `CURKEY` `INSCHR` `RUBOUT` + `VKTAB` (`KEYA`..`KEYZ`,
+  `KEYESC`/`KEYFS`/`KEYRS`)
+- **Screen state** (`2680` block): `TXTROWS` `CURROW` `OLDROW` `SAVROW` `CURCOL`
+  `GOALCOL` `DSPADJ` `REDRAW` `INSMOD`
+- **Terminal config**: `SCRNHT` `SCRNWID` `CLREOL` `BUFBASE`
+- **Gap buffer**: `TXTBUF` `TXTBEG` `GAPBEG` `GAPEND` `TXTEND` `BUFEND`
+
+Not yet named (need deeper, slower routine-level tracing; left as `Lxxxx` to
+avoid mislabeling): the cursor save/restore snapshot group (`2689`/`268B`/
+`268D`/`2691`/`2693`/`2695`), the char-display state machine (`26A0`/`26A2`/
+`26A4`), `2685` (a row/scroll accumulator with conflicting uses), and most
+buffer-operation routines (inlined gap shuffles).
 
 ## Ready prompt
 
