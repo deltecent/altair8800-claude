@@ -22,6 +22,9 @@ seeds / labels / region overrides, and `disasm.py` emits the `.ASM`.
 | `build.py` | reassembles `WM.ASM` under CP/M and diffs against `WM.COM` |
 | `WM.ASM` | generated disassembly (run `disasm.py` to regenerate) |
 | `WM.md` | design notes: virtual-buffer, buffer manipulation, disk I/O, rendering |
+| `WM.pdf` | rendered PDF of `WM.md` (regenerated on each change) |
+| `overlays/` | MicroPro per-terminal screen-driver sources (`*.ASM`, `ORG 180H`) + `ReadMe.txt` |
+| `Word-Master Manual.pdf` | the original Word-Master manual (160 pp), from deramp.com |
 
 ## Toolchain
 
@@ -75,14 +78,18 @@ Named so far (all in `wm_map.py`, verified by access-site analysis):
   `KEYESC`/`KEYFS`/`KEYRS`)
 - **Screen state** (`2680` block): `TXTROWS` `CURROW` `OLDROW` `SAVROW` `CURCOL`
   `GOALCOL` `DSPADJ` `REDRAW` `INSMOD`
-- **Terminal config**: `SCRNHT` `SCRNWID` `CLREOL` `BUFBASE`
+- **Terminal config** (the per-terminal overlay block, `ORG 180H` — see
+  `overlays/*.ASM`): `CLRSCRN` `TCURSOR` `OUTCHR` `PBEGMEM` `HITE` `WID` `EREOL`;
+  IMSAI-VIO auto-geometry `SCRINIT` `SCRGEOM` (`F7FFH`/`TERMID`/`SCRGATE`).
+  This `WM.COM` is byte-identical to deramp's `WM100.COM` (the ANSI/VT100 build)
 - **Gap buffer**: `TXTBUF` `TXTBEG` `GAPBEG` `GAPEND` `TXTEND` `BUFEND`
   plus `BUFBEG` `TXTBAS` `QBEG`/`QEND` (the ^Q scratch buffer) and `DIRFLG`
 - **BDOS layer**: `BDOSC` (inline-fn BDOS call; `BDOSFN` is the DMA-80H wrapper)
 - **Random-record disk engine**: `SETREC` `RDSEC` `RDNEXT` `RDPREV` `WRSEC`
   `WRREC` `WRRECP` `RECINC` `RECDEC`; sector staging `SECBUF` `STAGSEC` `CLNSEC`
-- **Virtual buffering**: `PAGEOUT` `SPILL` `PAGEIN` `READAH` `FILLBUF` `FLUSHTX`
-  `REWIND` `SAVCLO` `PAGEDIR`; input side `RDIN` `INRDY` (+ `BAKRDY` flag)
+- **Virtual buffering**: `PAGEOUT`/`SPILL` (evict top) `PAGEBOT`/`SPILLB` (evict
+  bottom) `FILLBUF` `REWIND` `FLUSHTX` `SAVCLO` `PAGEDIR`; input side `RDIN`
+  `INRDY` (+ `BAKRDY` flag)
 - **Buffer management**: `PUTHOLE` (gap move) `PUTGAP` `GAPRSV` `MKGAP`;
   right-of-cursor scan `RGET0` `RGET` `RPEEK` `RPEEKX` (mirror of `PEEKL`)
 - **FCBs**: `OUTFCB` (new version) `BAKFCB` (`WMBACKUP$$$`) `AUXFCB` (help / ^R/^W)

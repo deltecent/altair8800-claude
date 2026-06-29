@@ -42,7 +42,7 @@ SEEDS = [
     0x1E25,     # PUSH B/D/H save-all prologue -> falls into reached 1E28
     0x1F9A,     # DCX H/H; JMP 1F95
     # NOTE: 29D5 is NOT code -- it is the text-buffer start (TXTBUF), the value
-    # in BUFBASE (01B7).  The init at 02DA writes 0 there and points all the
+    # in PBEGMEM (01B7).  The init at 02DA writes 0 there and points all the
     # gap-buffer pointers at it.  The 29D5..2A00 bytes in the COM file are just
     # the tail of the last sector.  (An earlier seed here mis-read it as code.)
 ]
@@ -79,10 +79,10 @@ NAMES = {
 LABELS = {
     0x0005: 'BDOS',
     # terminal / install configuration block (patched at install time)
-    0x01B7: 'BUFBASE',  # initial text-buffer pointer (-> TXTBUF) set at install
-    0x01B9: 'SCRNHT',   # screen height in rows (here 18H = 24); TXTROWS=SCRNHT-2
-    0x01BA: 'SCRNWID',  # screen width in columns (here 50H = 80)
-    0x01BB: 'CLREOL',   # clear-to-end-of-line sequence (ESC [ K), FFH-terminated
+    0x01B7: 'PBEGMEM',  # overlay PBEGMEM: start of edit-buffer/scratch RAM (-> TXTBUF)
+    0x01B9: 'HITE',     # overlay HITE: screen height in rows (18H=24); TXTROWS=HITE-2
+    0x01BA: 'WID',      # overlay WID: screen width in columns (50H=80)
+    0x01BB: 'EREOL',    # overlay EREOL: erase-to-EOL sequence (ESC[K here), FFH-terminated
     # low-level helpers
     0x1F95: 'LDHLI',    # HL <- word pointed to by HL
     0x0D4A: 'ADDAHL',   # HL <- HL + A (unsigned)
@@ -134,7 +134,7 @@ LABELS = {
     0x0A12: 'GETFNC',   # next filename char, upper-cased; Z at a delimiter
     # --- line-display output (refresh-time, with clear-to-end-of-line) ------
     0x2465: 'PUTCOL',   # COLADV then CONOUT: output a char, tracking the column
-    0x2430: 'CLREOLN',  # clear cursor->end-of-line (CLREOL escape, or pad spaces)
+    0x2430: 'CLREOLN',  # clear cursor->end-of-line (EREOL escape, or pad spaces)
     0x2421: 'PUTDSP',   # display a char during refresh, clearing to EOL as needed
     0x241F: 'ENDLN',    # finish the current display line (enter PUTDSP with CR)
     0x246C: 'COLADV',   # advance CURCOL for the char in A (tab-aware)
@@ -243,19 +243,19 @@ LABELS = {
     0x23C0: 'KBDST',    # BIOS CONST; A/flags NZ if a key is waiting
     0x259E: 'CONO',     # BIOS CONOUT the char in A
     0x2592: 'OUTCH0',   # raw console output (clears LASTCH, then CONO)
-    0x259B: 'OUTCHR',   # console output the char in A, recording it in LASTCH
+    0x259B: 'OUTLAST',  # console output char A, recording it in LASTCH (wraps OUTCHR)
     0x2567: 'PUTCC',    # output a char and track the screen position (TRKPOS)
     0x2574: 'TRKPOS',   # update CURCOL / CURROW for an output char (CR/LF aware)
     0x26A1: 'LASTCH',   # the last character sent to the console
     0x23D6: 'POLLBRK',  # poll input / ^C-break during long ops (no-op if NOPOLL clear)
     0x23FA: 'CKBRK',    # test & clear BRKFLG; on ^C flush the type-ahead buffer
-    # --- terminal escape / cursor-addressing layer (see CLRHOM comment) ----
-    0x01EF: 'OUTCH',    # send one raw byte to the console (-> OUTCH0)
-    0x0180: 'CLRHOM',   # clear the whole screen (ESC[2J) and home the cursor
-    0x0196: 'SETXY',    # emit cursor-address escape for HL (H=column, L=row)
+    # --- terminal escape / cursor-addressing layer (see CLRSCRN comment) ----
+    0x01EF: 'OUTCHR',   # overlay OUTCHR (EQU 01EFH): send one byte to the console (-> OUTCH0)
+    0x0180: 'CLRSCRN',  # overlay CLRSCRN: clear screen + home (ESC[2J, then HOME)
+    0x0196: 'TCURSOR',  # overlay TCURSOR: position cursor at line L (0=top), column H (0=left)
     0x01C0: 'HOME',     # cursor home (ESC[1;1H)
     0x01F2: 'CLS',      # clear screen, reset CURROW, then pad-delay
-    0x0239: 'EREOL',    # emit erase-to-end-of-line (ESC[K)
+    0x0239: 'PUTEOL',   # emit the erase-to-EOL escape (the EREOL data) to the console
     0x024F: 'PADDLY',   # terminal pad / delay loop (A = count; polls input)
     0x0208: 'GOSAV',    # position the cursor to row SAVROW
     0x020B: 'GOROW',    # position the cursor to the screen row in HL (skip if already there)
@@ -274,11 +274,11 @@ LABELS = {
     0x1816: 'MEASCUR',  # measure the cursor's screen row/column within its line
     0x1801: 'SETROW',   # CURROW := A-1, then ROWROOM
     0x1807: 'ROWROOM',  # CY + overflow if no room for CURROW+2 rows in TXTROWS
-    0x249A: 'STEPPOS',  # advance CURCOL/CURROW for one scanned char (wrap at SCRNWID)
+    0x249A: 'STEPPOS',  # advance CURCOL/CURROW for one scanned char (wrap at WID)
     0x16D4: 'FEEDNL',   # emit newlines to scroll until the row reaches L268D
     0x18B4: 'WAITKEY',  # wait for a key, REFRESH-ing the screen while idle
     0x18BE: 'POLLKEY',  # non-blocking key poll (CY if none)
-    0x18E3: 'SCRINIT',  # configure screen geometry from the byte at F7FFH; clear screen
+    0x18E3: 'SCRINIT',  # detect IMSAI VIO video board (config byte at F7FFH) & set geometry; clear screen
     # --- REFRESH state variables -------------------------------------------
     0x2685: 'WINROW',   # cursor line's row within the edit window (signed)
     0x2682: 'ROWTMP',   # scratch row counter during the partial-scroll repaint
@@ -286,7 +286,7 @@ LABELS = {
     0x269C: 'CURLOK',   # cursor-line/position up-to-date flag (0 => reposition)
     0x26A0: 'PREVKEY',  # previous command key (compared to detect a repeat)
     0x26A2: 'REPACC',   # auto-repeat accelerator phase (ramps 1->4->10H->40H)
-    0x274A: 'TERMID',   # cached copy of the [F7FFH] screen-geometry config byte
+    0x274A: 'TERMID',   # cached IMSAI VIO config byte (last value read from F7FFH)
     # --- command-mode interpreter (see CMDISP block comment) ---------------
     0x0541: 'CMDISP',   # command-mode interpreter: parse one command + dispatch
     0x0644: 'CGETC',    # fetch next command-line char, advance CMDPTR (Z at end)
@@ -393,7 +393,7 @@ LABELS = {
     0x2693: 'MCROWP',   # previous MCROW (REFRESH compares it to detect row changes)
     0x2695: 'MCROW',    # measured cursor-line row (end of the cursor's line)
     # --- residual display flags --------------------------------------------
-    0x2749: 'SCRGATE',  # screen auto-config gate (nonzero => skip F7FFH detection)
+    0x2749: 'SCRGATE',  # IMSAI VIO probe gate (= overlay NOVIO); set from CON: IOBYTE, nonzero => skip probe
     0x26A8: 'LPONCE',   # CMDLP one-shot: first-iteration init flag
     # --- disk record-position marks (maintained by 1D9B) -------------------
     0x2720: 'OUTREC',   # output-file record write position (high-water)
@@ -512,7 +512,7 @@ LABELS = {
     0x185D: 'COLWRAP',  # advance the column (COLADV), wrapping to the next row
     0x1899: 'AFTOFF',   # HL = the GAPEND-relative offset of HL
     0x18A3: 'RECOUNT',  # recompute the after-cursor byte count after a refill
-    0x1901: 'SCRGEOM',  # set screen width/height from [F7FFH] (SCRINIT tail)
+    0x1901: 'SCRGEOM',  # set WID/HITE (and EREOL=CTL-U) from the IMSAI VIO board (F7FFH bit0 = 80/40 cols)
     0x1A8D: 'PAGESTP',  # page one step in the scroll direction (count-limited)
     0x1C0B: 'NEEDIN',   # page input in if the forward gap is short
     0x1C33: 'FILLBF2',  # fill the buffer from input, capped at 7800H
@@ -591,8 +591,8 @@ LOCAL_DESCS = {
     0x029F: "check the CP/M version is 2.x (else abort)",
     0x02AF: "version OK: CPMNEW=FFH; probe the screen config",
     0x02C7: "set SCRGATE from the CP/M IOBYTE",
-    0x02D7: "run SCRGEOM; aim the region pointers at BUFBASE",
-    0x02E3: "copy BUFBASE into each region base pointer",
+    0x02D7: "run SCRGEOM; aim the region pointers at PBEGMEM",
+    0x02E3: "copy PBEGMEM into each region base pointer",
     0x02F2: "reset the gap pointers to TXTBAS (per-file re-init entry)",
     0x0307: "clear the work-variable area",
     0x0326: "set BUFEND from the top of the TPA; check free memory",
@@ -797,8 +797,8 @@ LOCAL_DESCS = {
     0x18C1: "poll: drain the keyboard while idle",
     0x18D0: "timed key-poll countdown",
     0x18DD: "fetch a buffered key",
-    0x1913: "store SCRNWID; pick the row count",
-    0x191F: "store SCRNHT / TXTROWS; set CLREOL",
+    0x1913: "store WID; pick the row count",
+    0x191F: "store HITE / TXTROWS; set EREOL",
     0x19A2: "help: read & display the next HLP record",
     0x19BA: "help display loop (stop at 11H = page break)",
     0x19C5: "help: next char",
@@ -904,9 +904,9 @@ LOCAL_DESCS = {
     0x2454: "space-fill to the line end",
     0x2462: "restore and return",
     0x2483: "count a control char's display width",
-    0x248E: "compare the column against SCRNWID",
+    0x248E: "compare the column against WID",
     0x249B: "step the screen position for the char",
-    0x24A4: "advance the column; wrap at SCRNWID",
+    0x24A4: "advance the column; wrap at WID",
     0x24AF: "wrap to the next row",
     0x24B7: "handle CR / LF / tab in the position step",
     0x24CF: "LF: advance the row",
@@ -949,7 +949,7 @@ BLOCK_COMMENTS = {
              "the high bytes (D-H), or the low bytes (E-L) when the high bytes are\n"
              "equal.  A is preserved; only the flags are returned."),
     0x29D5: ("TXTBUF -- start of the in-memory text buffer (a gap buffer).  At\n"
-             "init (02DA) BUFBASE (01B7) supplies this address: a 0 is written\n"
+             "init (02DA) PBEGMEM (01B7) supplies this address: a 0 is written\n"
              "here and all the gap pointers (GAPBEG etc.) are set to it; BUFEND\n"
              "(2743) marks the top.  The 29D5..2A00 bytes in the COM file are just\n"
              "the unused tail of the last 128-byte sector."),
@@ -962,9 +962,9 @@ BLOCK_COMMENTS = {
     0x273D: ("GAPBEG -- gap-buffer gap start: the cursor / insertion point.  Text\n"
              "before the cursor sits below it; the gap (free space) begins here.\n"
              "The fundamental char-left probe (0C07) reads the byte at GAPBEG-1."),
-    0x01B9: ("SCRNHT -- configured screen height in rows (patched at install).\n"
-             "TXTROWS is derived as SCRNHT-2.  Followed by SCRNWID (width) and\n"
-             "CLREOL (the clear-to-end-of-line escape sequence, ESC [ K, FFH-term)."),
+    0x01B9: ("HITE -- configured screen height in rows (patched at install).\n"
+             "TXTROWS is derived as HITE-2.  Followed by WID (width) and\n"
+             "EREOL (the clear-to-end-of-line escape sequence, ESC [ K, FFH-term)."),
     0x26A7: ("BRKFLG -- set to 03H when a ^C is seen at the console (23C0 polls the\n"
              "BIOS for it).  GETKEY reads-and-clears it and aborts the current\n"
              "operation (flushing the input buffer); the ^C edit command clears it."),
@@ -1001,7 +1001,7 @@ BLOCK_COMMENTS = {
              "or reads one live when the ring is empty.  WAITKEY/POLLKEY pull the\n"
              "actual command key through GETBUF; KEYDISP then stores it in CURKEY."),
     0x239C: ("VIDECHO -- the ^V (16H) 'echo next char(s) to video' handler in the\n"
-             "key stream: on ^V, read the following char and echo it (OUTCHR), plus\n"
+             "key stream: on ^V, read the following char and echo it (OUTLAST), plus\n"
              "one more if it is ESC (so an escape pair echoes).  Returns 0 = eaten."),
     0x246C: ("COLADV -- update CURCOL for the output character in A: CR/LF are\n"
              "ignored, a tab (09H) rounds the column up to the next 8-col stop."),
@@ -1132,7 +1132,7 @@ BLOCK_COMMENTS = {
 
     # === Buffer layout pointers / FCBs ======================================
     0x2731: ("Buffer-partition pointer array (each a 16-bit address into the text\n"
-             "buffer).  At init all are set to BUFBASE (= TXTBUF) with a 0 sentinel\n"
+             "buffer).  At init all are set to PBEGMEM (= TXTBUF) with a 0 sentinel\n"
              "written at TXTBUF and TXTBAS = TXTBUF+1:\n"
              "  BUFBEG(2731) | QBEG(2733)..QEND(2735) scratch/^Q buffer | L2737 |\n"
              "  TXTBAS(2739) | TXTBEG..GAPBEG [gap] GAPEND..TXTEND | free | BUFEND\n"
@@ -1152,23 +1152,27 @@ BLOCK_COMMENTS = {
              "(CONIN, flags a ^C into BRKFLG), KBDST (CONST) and CONO (CONOUT)\n"
              "wrap it.  POLLBRK yields to type-ahead / ^C-break inside long loops."),
     0x2567: ("PUTCC -- output the char in A and advance the tracked screen position.\n"
-             "Sends it via OUTCHR (which records it in LASTCH) then TRKPOS updates\n"
+             "Sends it via OUTLAST (which records it in LASTCH) then TRKPOS updates\n"
              "CURCOL/CURROW (CR resets the column, LF advances the row, clamping at\n"
-             "the screen bottom).  OUTCH (01EF) / OUTCH0 (2592) are the raw path\n"
+             "the screen bottom).  OUTCHR (01EF) / OUTCH0 (2592) are the raw path\n"
              "used by the escape-sequence emitters, with no position tracking.\n"
              "(CONOUT at 24FC is the higher-level path with ESC/DEL translation.)"),
 
     # === Terminal escape / cursor-addressing layer ==========================
-    0x0180: ("CLRHOM / SETXY / HOME -- the terminal output layer (ANSI/VT100 here;\n"
-             "patched for other terminals at install).  CLRHOM clears the screen\n"
-             "(ESC[2J) and homes; HOME sends ESC[1;1H; SETXY emits ESC[<L+1>;<H+1>H\n"
+    0x0180: ("CLRSCRN / TCURSOR / HOME -- the terminal output layer (ANSI/VT100 here;\n"
+             "patched for other terminals at install).  CLRSCRN clears the screen\n"
+             "(ESC[2J) and homes; HOME sends ESC[1;1H; TCURSOR emits ESC[<L+1>;<H+1>H\n"
              "to address the cursor (HL packs H=column, L=row).  CLS clears, resets\n"
              "CURROW and waits PADDLY; GOROW addresses a row only when it changed,\n"
              "then waits a per-move pad.  The pad counts come from L01C1 (=0EFH) and\n"
-             "L01C2 (=01H) -- bytes of the 'CALL OUTCH' at HOME, reused as constants."),
+             "L01C2 (=01H) -- bytes of the 'CALL OUTCHR' at HOME, reused as constants.\n"
+             "This whole 0180H block is the per-terminal driver MicroPro shipped as a\n"
+             "separately-assembled overlay (ORG 180H; see overlays/*.ASM); this build\n"
+             "is the ANSI/VT100 one (byte-identical to WM100.COM).  HITE/WID/EREOL can\n"
+             "also be auto-set from an IMSAI VIO video board (SCRINIT/SCRGEOM, F7FFH)."),
     0x020B: ("GOROW -- position the cursor to the screen row whose value is in HL.\n"
              "Returns immediately if it already equals CURROW; otherwise stores HL\n"
-             "to CURROW, emits the SETXY escape, waits the per-move pad delay, and\n"
+             "to CURROW, emits the TCURSOR escape, waits the per-move pad delay, and\n"
              "polls input (GETKEY) before returning.  GOSAV enters it with SAVROW."),
 
     # === High-level display =================================================
@@ -1189,7 +1193,7 @@ BLOCK_COMMENTS = {
 
     # === REFRESH layout / scroll engine =====================================
     0x10F7: ("VIDEO -- enter WordMaster's full-screen (video) edit mode (the 'V'\n"
-             "command).  Sets TXTROWS = SCRNHT-2 and WINROW = TXTROWS/4 (the cursor\n"
+             "command).  Sets TXTROWS = HITE-2 and WINROW = TXTROWS/4 (the cursor\n"
              "starts a quarter down), REFRESHes, then loops one keystroke at a time\n"
              "(loop top 1125): read a key (WAITKEY) into CURKEY and dispatch it via\n"
              "VKTAB / INSCHR / RUBOUT.  An auto-repeat machine speeds a held key:\n"
@@ -1223,12 +1227,12 @@ BLOCK_COMMENTS = {
              "relevant key is already pending -- so a slow redraw yields promptly."),
     0x249A: ("STEPPOS -- advance the tracked screen position (CURCOL, and CURROW on\n"
              "wrap) for one scanned character: printables and tabs advance the\n"
-             "column, wrapping to the next row at SCRNWID; CR/LF reset/advance the\n"
+             "column, wrapping to the next row at WID; CR/LF reset/advance the\n"
              "row.  Used by MEASURE/MEASCUR to lay text out without emitting it."),
     0x18E3: ("SCRINIT -- when auto-config is enabled (the L2749 gate is 0), read the\n"
              "byte at absolute address F7FFH and, if it differs from the cached\n"
-             "TERMID, reconfigure: bit 0 picks 80- vs 40-column (SCRNWID), bit 1\n"
-             "picks 24- vs 12-row (SCRNHT; TXTROWS=SCRNHT-2), set CLREOL, clear the\n"
+             "TERMID, reconfigure: bit 0 picks 80- vs 40-column (WID), bit 1\n"
+             "picks 24- vs 12-row (HITE; TXTROWS=HITE-2), set EREOL, clear the\n"
              "screen, and cache the byte in TERMID.\n"
              "F7FFH is a MEMORY location (LDA, never written by WM), above the\n"
              "WM.COM image up in the CP/M system / high-RAM area, so it is supplied\n"
@@ -1239,7 +1243,7 @@ BLOCK_COMMENTS = {
              "absolute address it touches outside its own image.  L2749 is derived\n"
              "at startup from a config byte (01BD), that FFFD probe, and the CP/M\n"
              "IOBYTE (0003H); ordinary serial-terminal systems leave it nonzero,\n"
-             "skipping auto-config and using the install-patched SCRNHT/SCRNWID."),
+             "skipping auto-config and using the install-patched HITE/WID."),
     0x18B4: ("WAITKEY -- return the next keystroke, calling REFRESH to repaint the\n"
              "screen while no key is available (POLLKEY is the non-blocking probe)."),
 
@@ -1310,8 +1314,8 @@ BLOCK_COMMENTS = {
              "7).  Steps: save the stack (SAVSP) for\n"
              "ABORT; print the sign-on BANNER; sanity-check the CP/M version via the\n"
              "BIOS area; set the screen-config gate L2749 and run SCRINIT; point all\n"
-             "the buffer pointers at BUFBASE (BUFBEG, empty QBEG/QEND, TXTBAS and\n"
-             "TXTBEG..TXTEND), with a 0 sentinel at BUFBASE; zero the work-variable\n"
+             "the buffer pointers at PBEGMEM (BUFBEG, empty QBEG/QEND, TXTBAS and\n"
+             "TXTBEG..TXTEND), with a 0 sentinel at PBEGMEM; zero the work-variable\n"
              "area (TXTROWS..2730); set BUFEND from the BDOS top-of-TPA at 0006H\n"
              "(FATAL 'NOT ENOUGH MEM' if the buffer would be too small).  It then\n"
              "derives the memory-scaled paging-tuning constants from the buffer\n"
@@ -1503,12 +1507,12 @@ BLOCK_COMMENTS = {
              "until something dirties it."),
     0x1816: ("MEASCUR -- find where the cursor sits on screen.  Scans the text from\n"
              "the window's low bound up to the cursor, advancing a virtual column /\n"
-             "row (STEPPOS, wrapping at SCRNWID and expanding tabs) so CURCOL/CURROW\n"
+             "row (STEPPOS, wrapping at WID and expanding tabs) so CURCOL/CURROW\n"
              "land on the cursor's screen cell; returns that (col,row) word.  MEASURE\n"
              "uses it to place the window and the cursor."),
     0x179E: ("MEASAFT / SCANEOL -- line measurement for layout.  SCANEOL scans\n"
              "forward to the next newline; MEASAFT measures the on-screen width of\n"
-             "the line after the cursor (tab expansion + SCRNWID wrap), so MEASURE\n"
+             "the line after the cursor (tab expansion + WID wrap), so MEASURE\n"
              "knows how many screen rows the cursor's line occupies and where the\n"
              "window bottom falls."),
     0x16D4: ("FEEDNL -- scroll the screen by sending line feeds until the tracked row\n"
@@ -1517,7 +1521,7 @@ BLOCK_COMMENTS = {
     0x2421: ("Line-output helpers (refresh time).  PUTDSP emits one char of a line\n"
              "being painted via PUTCOL (COLADV + CONOUT, tracking the column); at a\n"
              "line end CLREOLN erases to the right margin -- using the terminal's\n"
-             "clear-to-EOL escape (CLREOL / EREOL) when it has one, else padding with\n"
+             "clear-to-EOL escape (EREOL) when it has one, else padding with\n"
              "spaces.  ENDLN finishes the current line (entered with CR)."),
     0x1660: ("Redraw-flag helpers.  SETRDRW clears SCRNOK to force a full body\n"
              "repaint; DRWFLAG returns the AND of the three up-to-date flags\n"

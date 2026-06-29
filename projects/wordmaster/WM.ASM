@@ -41,83 +41,87 @@ BANNER:
 	DB	'MicroPro WORDMASTER release 5.55A serial # KF2222KF   '
 	DB	0DH,0AH,0H
 
-;CLRHOM / SETXY / HOME -- the terminal output layer (ANSI/VT100 here;
-;patched for other terminals at install).  CLRHOM clears the screen
-;(ESC[2J) and homes; HOME sends ESC[1;1H; SETXY emits ESC[<L+1>;<H+1>H
+;CLRSCRN / TCURSOR / HOME -- the terminal output layer (ANSI/VT100 here;
+;patched for other terminals at install).  CLRSCRN clears the screen
+;(ESC[2J) and homes; HOME sends ESC[1;1H; TCURSOR emits ESC[<L+1>;<H+1>H
 ;to address the cursor (HL packs H=column, L=row).  CLS clears, resets
 ;CURROW and waits PADDLY; GOROW addresses a row only when it changed,
 ;then waits a per-move pad.  The pad counts come from L01C1 (=0EFH) and
-;L01C2 (=01H) -- bytes of the 'CALL OUTCH' at HOME, reused as constants.
-CLRHOM:
+;L01C2 (=01H) -- bytes of the 'CALL OUTCHR' at HOME, reused as constants.
+;This whole 0180H block is the per-terminal driver MicroPro shipped as a
+;separately-assembled overlay (ORG 180H; see overlays/*.ASM); this build
+;is the ANSI/VT100 one (byte-identical to WM100.COM).  HITE/WID/EREOL can
+;also be auto-set from an IMSAI VIO video board (SCRINIT/SCRGEOM, F7FFH).
+CLRSCRN:
 	MVI	A,ESC
-	CALL	OUTCH
+	CALL	OUTCHR
 	MVI	A,'['
-	CALL	OUTCH
+	CALL	OUTCHR
 	MVI	A,'2'
-	CALL	OUTCH
+	CALL	OUTCHR
 	MVI	A,'J'
 	JMP	HOME
 	DB	0H,0H	;..
 
-;emit cursor-address escape for HL (H=column, L=row)
-SETXY:
+;overlay TCURSOR: position cursor at line L (0=top), column H (0=left)
+TCURSOR:
 	MVI	A,ESC
-	CALL	OUTCH
+	CALL	OUTCHR
 	MVI	A,'['
-	CALL	OUTCH
+	CALL	OUTCHR
 	MOV	A,L
 	INR	A
 	CALL	DECOUT
 	MVI	A,';'
-	CALL	OUTCH
+	CALL	OUTCHR
 	MOV	A,H
 	INR	A
 	CALL	DECOUT
 	MVI	A,'H'
-	JMP	OUTCH
+	JMP	OUTCHR
 	DB	0H,0H,1H	;...
 
-;initial text-buffer pointer (-> TXTBUF) set at install
-BUFBASE:
+;overlay PBEGMEM: start of edit-buffer/scratch RAM (-> TXTBUF)
+PBEGMEM:
 	DB	0D5H	;.
 L01B8:
 	DB	29H	;)
 
-;SCRNHT -- configured screen height in rows (patched at install).
-;TXTROWS is derived as SCRNHT-2.  Followed by SCRNWID (width) and
-;CLREOL (the clear-to-end-of-line escape sequence, ESC [ K, FFH-term).
-SCRNHT:
+;HITE -- configured screen height in rows (patched at install).
+;TXTROWS is derived as HITE-2.  Followed by WID (width) and
+;EREOL (the clear-to-end-of-line escape sequence, ESC [ K, FFH-term).
+HITE:
 	DB	18H	;.
 
-;screen width in columns (here 50H = 80)
-SCRNWID:
+;overlay WID: screen width in columns (50H=80)
+WID:
 	DB	50H	;P
 
-;clear-to-end-of-line sequence (ESC [ K), FFH-terminated
-CLREOL:
+;overlay EREOL: erase-to-EOL sequence (ESC[K here), FFH-terminated
+EREOL:
 	DB	1BH,5BH	;.[
 L01BD:
 	DB	4BH,0FFH,0H	;K..
 
 ;cursor home (ESC[1;1H)
 HOME:
-	CALL	OUTCH
+	CALL	OUTCHR
 	MVI	A,ESC
-	CALL	OUTCH
+	CALL	OUTCHR
 	MVI	A,'['
-	CALL	OUTCH
+	CALL	OUTCHR
 	MVI	A,'1'
-	CALL	OUTCH
+	CALL	OUTCHR
 	MVI	A,';'
-	CALL	OUTCH
+	CALL	OUTCHR
 	MVI	A,'1'
-	CALL	OUTCH
+	CALL	OUTCHR
 	MVI	A,'H'
-	JMP	OUTCH
+	JMP	OUTCHR
 	DB	0H,0H,0H,0H,0H,0H,0H,0H,0H,0H,0H,0C3H,4FH,2H	;............O.
 
-;send one raw byte to the console (-> OUTCH0)
-OUTCH:
+;overlay OUTCHR (EQU 01EFH): send one byte to the console (-> OUTCH0)
+OUTCHR:
 	JMP	OUTCH0
 
 ;clear screen, reset CURROW, then pad-delay
@@ -127,7 +131,7 @@ CLS:
 	PUSH	B
 	PUSH	D
 	PUSH	H
-	CALL	CLRHOM
+	CALL	CLRSCRN
 	LDA	PADCLS
 	CALL	PADDLY
 	POP	H
@@ -141,7 +145,7 @@ GOSAV:
 
 ;GOROW -- position the cursor to the screen row whose value is in HL.
 ;Returns immediately if it already equals CURROW; otherwise stores HL
-;to CURROW, emits the SETXY escape, waits the per-move pad delay, and
+;to CURROW, emits the TCURSOR escape, waits the per-move pad delay, and
 ;polls input (GETKEY) before returning.  GOSAV enters it with SAVROW.
 GOROW:
 	XRA	A
@@ -157,7 +161,7 @@ GOROW:
 	PUSH	B
 	PUSH	D
 	PUSH	H
-	CALL	SETXY
+	CALL	TCURSOR
 	LDA	PADROW
 	CALL	PADDLY
 	POP	H
@@ -174,15 +178,15 @@ CURLEFT:
 	POP	H
 	RET
 
-;emit erase-to-end-of-line (ESC[K)
-EREOL:
+;emit the erase-to-EOL escape (the EREOL data) to the console
+PUTEOL:
 	PUSH	PSW
 	MVI	A,ESC
-	CALL	OUTCH
+	CALL	OUTCHR
 	MVI	A,'['
-	CALL	OUTCH
+	CALL	OUTCHR
 	MVI	A,'K'
-	CALL	OUTCH
+	CALL	OUTCHR
 	POP	PSW
 	NOP
 	NOP
@@ -228,8 +232,8 @@ RUN:
 ;7).  Steps: save the stack (SAVSP) for
 ;ABORT; print the sign-on BANNER; sanity-check the CP/M version via the
 ;BIOS area; set the screen-config gate L2749 and run SCRINIT; point all
-;the buffer pointers at BUFBASE (BUFBEG, empty QBEG/QEND, TXTBAS and
-;TXTBEG..TXTEND), with a 0 sentinel at BUFBASE; zero the work-variable
+;the buffer pointers at PBEGMEM (BUFBEG, empty QBEG/QEND, TXTBAS and
+;TXTBEG..TXTEND), with a 0 sentinel at PBEGMEM; zero the work-variable
 ;area (TXTROWS..2730); set BUFEND from the BDOS top-of-TPA at 0006H
 ;(FATAL 'NOT ENOUGH MEM' if the buffer would be too small).  It then
 ;derives the memory-scaled paging-tuning constants from the buffer
@@ -300,14 +304,14 @@ L02C7:
 	CPI	2H
 	JNC	L02D7
 	MVI	M,0FFH
-;run SCRGEOM; aim the region pointers at BUFBASE
+;run SCRGEOM; aim the region pointers at PBEGMEM
 L02D7:
 	CALL	SCRGEOM
-	LHLD	BUFBASE
+	LHLD	PBEGMEM
 	XCHG
 	LXI	H,BUFBEG
 	MVI	A,4H
-;copy BUFBASE into each region base pointer
+;copy PBEGMEM into each region base pointer
 L02E3:
 	MOV	M,E
 	INX	H
@@ -1079,7 +1083,7 @@ L07CD:
 	LHLD	DIRFLG
 	PUSH	H
 	CALL	CNTTST
-	LHLD	SCRNHT
+	LHLD	HITE
 	MVI	H,0H
 	DCX	H
 	PUSH	H
@@ -2687,7 +2691,7 @@ L10D6:
 	DB	8H	;.
 
 ;VIDEO -- enter WordMaster's full-screen (video) edit mode (the 'V'
-;command).  Sets TXTROWS = SCRNHT-2 and WINROW = TXTROWS/4 (the cursor
+;command).  Sets TXTROWS = HITE-2 and WINROW = TXTROWS/4 (the cursor
 ;starts a quarter down), REFRESHes, then loops one keystroke at a time
 ;(loop top 1125): read a key (WAITKEY) into CURKEY and dispatch it via
 ;VKTAB / INSCHR / RUBOUT.  An auto-repeat machine speeds a held key:
@@ -2698,7 +2702,7 @@ VIDEO:
 	SHLD	L26A5
 	XRA	A
 	STA	REPACC
-	LDA	SCRNHT
+	LDA	HITE
 	SUI	2H
 	STA	TXTROWS
 	RAR
@@ -3784,7 +3788,7 @@ L178F:
 
 ;MEASAFT / SCANEOL -- line measurement for layout.  SCANEOL scans
 ;forward to the next newline; MEASAFT measures the on-screen width of
-;the line after the cursor (tab expansion + SCRNWID wrap), so MEASURE
+;the line after the cursor (tab expansion + WID wrap), so MEASURE
 ;knows how many screen rows the cursor's line occupies and where the
 ;window bottom falls.
 MEASAFT:
@@ -3799,7 +3803,7 @@ MEASAFT:
 	PUSH	H
 	LXI	H,CURCOL
 	INR	M
-	LDA	SCRNWID
+	LDA	WID
 	DCR	A
 	CMP	M
 	POP	H
@@ -3882,7 +3886,7 @@ ROWROOM:
 
 ;MEASCUR -- find where the cursor sits on screen.  Scans the text from
 ;the window's low bound up to the cursor, advancing a virtual column /
-;row (STEPPOS, wrapping at SCRNWID and expanding tabs) so CURCOL/CURROW
+;row (STEPPOS, wrapping at WID and expanding tabs) so CURCOL/CURROW
 ;land on the cursor's screen cell; returns that (col,row) word.  MEASURE
 ;uses it to place the window and the cursor.
 MEASCUR:
@@ -3912,7 +3916,7 @@ L1832:
 	PUSH	H
 	LXI	H,CURCOL
 	INR	M
-	LDA	SCRNWID
+	LDA	WID
 	DCR	A
 	CMP	M
 	POP	H
@@ -4049,8 +4053,8 @@ L18DD:
 
 ;SCRINIT -- when auto-config is enabled (the L2749 gate is 0), read the
 ;byte at absolute address F7FFH and, if it differs from the cached
-;TERMID, reconfigure: bit 0 picks 80- vs 40-column (SCRNWID), bit 1
-;picks 24- vs 12-row (SCRNHT; TXTROWS=SCRNHT-2), set CLREOL, clear the
+;TERMID, reconfigure: bit 0 picks 80- vs 40-column (WID), bit 1
+;picks 24- vs 12-row (HITE; TXTROWS=HITE-2), set EREOL, clear the
 ;screen, and cache the byte in TERMID.
 ;F7FFH is a MEMORY location (LDA, never written by WM), above the
 ;WM.COM image up in the CP/M system / high-RAM area, so it is supplied
@@ -4061,7 +4065,7 @@ L18DD:
 ;absolute address it touches outside its own image.  L2749 is derived
 ;at startup from a config byte (01BD), that FFFD probe, and the CP/M
 ;IOBYTE (0003H); ordinary serial-terminal systems leave it nonzero,
-;skipping auto-config and using the install-patched SCRNHT/SCRNWID.
+;skipping auto-config and using the install-patched HITE/WID.
 SCRINIT:
 	LDA	SCRGATE
 	ORA	A
@@ -4078,7 +4082,7 @@ SCRINIT:
 	LXI	H,TABHIST
 	SHLD	TABPTR
 
-;set screen width/height from [F7FFH] (SCRINIT tail)
+;set WID/HITE (and EREOL=CTL-U) from the IMSAI VIO board (F7FFH bit0 = 80/40 cols)
 SCRGEOM:
 	LDA	SCRGATE
 	ORA	A
@@ -4090,21 +4094,21 @@ SCRGEOM:
 	MVI	A,50H
 	JNC	L1913
 	MVI	A,28H
-;store SCRNWID; pick the row count
+;store WID; pick the row count
 L1913:
-	STA	SCRNWID
+	STA	WID
 	POP	PSW
 	RAR
 	MVI	A,18H
 	JNC	L191F
 	MVI	A,0CH
-;store SCRNHT / TXTROWS; set CLREOL
+;store HITE / TXTROWS; set EREOL
 L191F:
-	STA	SCRNHT
+	STA	HITE
 	SUI	2H
 	STA	TXTROWS
 	MVI	A,15H
-	STA	CLREOL
+	STA	EREOL
 	POP	PSW
 	STA	TERMID
 	STC
@@ -6092,7 +6096,7 @@ L2383:
 	MVI	A,'!'
 	CALL	CONOUT
 	MVI	A,BEL
-	CALL	OUTCHR
+	CALL	OUTLAST
 	XRA	A
 	STA	SCRNOK
 ;return (key pending)
@@ -6109,19 +6113,19 @@ L2395:
 	RET
 
 ;VIDECHO -- the ^V (16H) 'echo next char(s) to video' handler in the
-;key stream: on ^V, read the following char and echo it (OUTCHR), plus
+;key stream: on ^V, read the following char and echo it (OUTLAST), plus
 ;one more if it is ESC (so an escape pair echoes).  Returns 0 = eaten.
 VIDECHO:
 	CPI	16H
 	RNZ
 	CALL	KBDIN
 	PUSH	PSW
-	CALL	OUTCHR
+	CALL	OUTLAST
 	POP	PSW
 	CPI	ESC
 	JNZ	L23B2
 	CALL	KBDIN
-	CALL	OUTCHR
+	CALL	OUTLAST
 ;^V handled: return 0
 L23B2:
 	XRA	A
@@ -6215,7 +6219,7 @@ ENDLN:
 ;Line-output helpers (refresh time).  PUTDSP emits one char of a line
 ;being painted via PUTCOL (COLADV + CONOUT, tracking the column); at a
 ;line end CLREOLN erases to the right margin -- using the terminal's
-;clear-to-EOL escape (CLREOL / EREOL) when it has one, else padding with
+;clear-to-EOL escape (EREOL) when it has one, else padding with
 ;spaces.  ENDLN finishes the current line (entered with CR).
 PUTDSP:
 	CPI	CR
@@ -6225,7 +6229,7 @@ PUTDSP:
 	CALL	CLREOLN
 	JMP	CONOUT
 
-;clear cursor->end-of-line (CLREOL escape, or pad spaces)
+;clear cursor->end-of-line (EREOL escape, or pad spaces)
 CLREOLN:
 	PUSH	PSW
 	INR	E
@@ -6243,9 +6247,9 @@ L243F:
 	CPI	CR
 	JZ	L2462
 	CALL	GETKEY
-	LDA	CLREOL
+	LDA	EREOL
 	ORA	A
-	CNZ	EREOL
+	CNZ	PUTEOL
 	JNZ	L2462
 ;space-fill to the line end
 L2454:
@@ -6291,10 +6295,10 @@ L2483:
 	CPI	ESC
 	JZ	L248E
 	INR	C
-;compare the column against SCRNWID
+;compare the column against WID
 L248E:
 	INR	C
-	LDA	SCRNWID
+	LDA	WID
 	INR	C
 	CMP	C
 	MOV	A,B
@@ -6307,7 +6311,7 @@ STEP2:
 
 ;STEPPOS -- advance the tracked screen position (CURCOL, and CURROW on
 ;wrap) for one scanned character: printables and tabs advance the
-;column, wrapping to the next row at SCRNWID; CR/LF reset/advance the
+;column, wrapping to the next row at WID; CR/LF reset/advance the
 ;row.  Used by MEASURE/MEASCUR to lay text out without emitting it.
 STEPPOS:
 	PUSH	H
@@ -6317,10 +6321,10 @@ L249B:
 	LXI	H,CURCOL
 	CPI	' '
 	JC	L24B7
-;advance the column; wrap at SCRNWID
+;advance the column; wrap at WID
 L24A4:
 	INR	M
-	LDA	SCRNWID
+	LDA	WID
 	CMP	M
 	JZ	L24AF
 	JNC	L24D1
@@ -6462,14 +6466,14 @@ L255B:
 	RET
 
 ;PUTCC -- output the char in A and advance the tracked screen position.
-;Sends it via OUTCHR (which records it in LASTCH) then TRKPOS updates
+;Sends it via OUTLAST (which records it in LASTCH) then TRKPOS updates
 ;CURCOL/CURROW (CR resets the column, LF advances the row, clamping at
-;the screen bottom).  OUTCH (01EF) / OUTCH0 (2592) are the raw path
+;the screen bottom).  OUTCHR (01EF) / OUTCH0 (2592) are the raw path
 ;used by the escape-sequence emitters, with no position tracking.
 ;(CONOUT at 24FC is the higher-level path with ESC/DEL translation.)
 PUTCC:
 	PUSH	PSW
-	CALL	OUTCHR
+	CALL	OUTLAST
 	POP	PSW
 	PUSH	PSW
 	PUSH	H
@@ -6498,7 +6502,7 @@ L2584:
 L2586:
 	DCX	H
 	INR	M
-	LDA	SCRNHT
+	LDA	HITE
 	DCR	A
 	CMP	M
 	RNC
@@ -6515,8 +6519,8 @@ OUTCH0:
 	POP	PSW
 	JMP	CONO
 
-;console output the char in A, recording it in LASTCH
-OUTCHR:
+;console output char A, recording it in LASTCH (wraps OUTCHR)
+OUTLAST:
 	STA	LASTCH
 
 ;BIOS CONOUT the char in A
@@ -6783,7 +6787,7 @@ PGMARGN:
 	DB	22H	;"
 
 ;Buffer-partition pointer array (each a 16-bit address into the text
-;buffer).  At init all are set to BUFBASE (= TXTBUF) with a 0 sentinel
+;buffer).  At init all are set to PBEGMEM (= TXTBUF) with a 0 sentinel
 ;written at TXTBUF and TXTBAS = TXTBUF+1:
 ;  BUFBEG(2731) | QBEG(2733)..QEND(2735) scratch/^Q buffer | L2737 |
 ;  TXTBAS(2739) | TXTBEG..GAPBEG [gap] GAPEND..TXTEND | free | BUFEND
@@ -6846,11 +6850,11 @@ WRLIM:
 RDLIM:
 	DB	36H,27H	;6'
 
-;screen auto-config gate (nonzero => skip F7FFH detection)
+;IMSAI VIO probe gate (= overlay NOVIO); set from CON: IOBYTE, nonzero => skip probe
 SCRGATE:
 	DB	0DH	;.
 
-;cached copy of the [F7FFH] screen-geometry config byte
+;cached IMSAI VIO config byte (last value read from F7FFH)
 TERMID:
 	DB	0C2H	;.
 
@@ -6963,16 +6967,16 @@ L29BB:
 	ORA	A
 	JZ	L29CE
 	ORI	30H
-	CALL	OUTCH
+	CALL	OUTCHR
 ;emit the units digit
 L29CE:
 	MOV	A,H
 	ORI	30H
 	POP	H
-	JMP	OUTCH
+	JMP	OUTCHR
 
 ;TXTBUF -- start of the in-memory text buffer (a gap buffer).  At
-;init (02DA) BUFBASE (01B7) supplies this address: a 0 is written
+;init (02DA) PBEGMEM (01B7) supplies this address: a 0 is written
 ;here and all the gap pointers (GAPBEG etc.) are set to it; BUFEND
 ;(2743) marks the top.  The 29D5..2A00 bytes in the COM file are just
 ;the unused tail of the last 128-byte sector.

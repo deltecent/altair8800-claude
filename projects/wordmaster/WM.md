@@ -21,7 +21,7 @@ its own image is `F7FFH`, a host-supplied screen-geometry byte read at startup.
 
 ## 1. The data model: one gap buffer, a movable window
 
-The text buffer occupies all RAM from `TXTBUF` (set at install via `BUFBASE`)
+The text buffer occupies all RAM from `TXTBUF` (set at install via `PBEGMEM`)
 up to `BUFEND` (the top of the TPA, computed at startup).  Within it WordMaster
 keeps a classic **gap buffer**: the text is stored in two runs with a hole (the
 "gap") between them, and the gap sits exactly at the cursor.
@@ -503,7 +503,7 @@ parts that changed, and only as far as pending type-ahead lets it.
 | Var | Meaning |
 |-----|---------|
 | `CURROW` / `CURCOL` | the physical cursor row / column (one 16-bit word) |
-| `TXTROWS` | text rows in the window (`SCRNHT - 2`) |
+| `TXTROWS` | text rows in the window (`HITE - 2`) |
 | `WINROW` | the cursor line's row *within* the window (signed; the scroll position) |
 | `GOALCOL` | the column vertical motion tries to keep |
 | `SCRNOK` / `CURLOK` | "body is up to date" / "cursor line is up to date" flags |
@@ -513,7 +513,7 @@ parts that changed, and only as far as pending type-ahead lets it.
 
 The lowest layer talks to the BIOS through `BIOSC`, which jumps via the
 warm-boot vector at `0001H` plus an offset (`CONST`/`CONIN`/`CONOUT`).  Cursor
-addressing is built from ANSI escapes (`CLRHOM` = `ESC[2J`, `SETXY` =
+addressing is built from ANSI escapes (`CLRSCRN` = `ESC[2J`, `TCURSOR` =
 `ESC[row;colH`, `GOROW` moves to a row only when it changed).
 
 `CONOUT` is the character-output workhorse.  It translates unprintables for
@@ -547,7 +547,7 @@ Before painting, `MEASURE` walks the buffer around the cursor and fills a set of
 snapshot variables (`WINBOT`, `WINAFT`, `LINTOP`, `CURSPOS`, `BOTROWS`,
 `MCROW`).  It is driven by `WINROW` and by `MEASCUR`, which scans the text from
 the window's low bound up to the cursor — advancing a virtual column/row with
-`STEPPOS` (wrapping at `SCRNWID`, expanding tabs) — to find the cursor's exact
+`STEPPOS` (wrapping at `WID`, expanding tabs) — to find the cursor's exact
 screen cell.
 
 A subtle but important detail: `MEASURE` also raises the `PAGEOUT` write-limit
@@ -629,46 +629,83 @@ When that happens `SCRLST` repositions the cursor and calls `PAGEDIR`, which
 the input file (scrolling forward).  So scrolling a 100 KB file in 8 KB of RAM
 just works — the rendering layer and the virtual buffer acting as one.
 
-### Configuring the terminal (changing the emulation)
+### Configuring the terminal (the overlay model)
 
-WordMaster reaches the screen through a thin, **patchable** control layer rather
-than a fixed driver, so it can be retargeted to a different terminal the way
-WordStar is — by changing a handful of bytes.  Out of the box this build speaks
-**ANSI / VT100**:
+WordMaster has no built-in terminal driver.  The screen is driven by a small
+**overlay** assembled separately for each terminal and patched into the binary at
+`0180H` — MicroPro's "user-modifiable routines and constants" block (release
+1.07).  This repository's `WM.COM` is byte-identical to the deramp `WM100.COM`,
+i.e. the **ANSI / VT100** overlay; the original per-terminal sources are kept
+under [`overlays/`](overlays/).
 
-| Operation | Routine | Sequence emitted |
-|-----------|---------|------------------|
-| clear screen + home | `CLRHOM` | `ESC [ 2 J`, then `HOME` |
-| home cursor | `HOME` | `ESC [ 1 ; 1 H` |
-| address cursor *(row, col)* | `SETXY` | `ESC [` *row+1* `;` *col+1* `H` (decimal) |
-| clear to end of line | `CLREOL` *(data)* | `ESC [ K`, `FFH`-terminated |
+**The overlay block (`ORG 180H`).**  Every overlay defines the same handful of
+symbols (the addresses are this build's):
 
-Screen geometry sits in a small **install block** just below that code (the same
-block that holds `BUFBASE`, the initial text-buffer pointer):
+| Overlay symbol | Addr | Purpose | This (VT100) build |
+|----------------|------|---------|--------------------|
+| `OUTCHR` | `01EF` (EQU) | send one byte to the console | — |
+| `CLRSCRN` | `0180` | clear screen + home cursor | `ESC [ 2 J`, then `HOME` |
+| `TCURSOR` | `0196` | cursor to line L (0=top), col H (0=left) | `ESC [` *L+1* `;` *H+1* `H` |
+| `PBEGMEM` | `01B7` | pointer to start of edit-buffer / scratch RAM | `29D5` |
+| `HITE` | `01B9` | screen height in rows (`TXTROWS = HITE−2`) | `24` |
+| `WID` | `01BA` | screen width in columns | `80` |
+| `EREOL` | `01BB` | erase-to-EOL char(s), `0` = do it in software | `ESC [ K` |
+| `NOVIO`, `DELCLR`…`DELERE` | — | IMSAI-VIO disable flag; post-op pad delays | (see below) |
 
-* `SCRNHT` (`01B9`) — height in rows (`18H` = 24); the editor works in
-  `TXTROWS = SCRNHT − 2`, holding two rows back for the status/command line.
-* `SCRNWID` (`01BA`) — width in columns (`50H` = 80).
-* `CLREOL` (`01BB`) — the clear-to-end-of-line escape string.
+The ADM-3A/Soroc overlay, by contrast, makes `CLRSCRN` send `ESC * ^Z` and
+`TCURSOR` send `ESC =` *L+20H* *H+20H* — same symbols, different bytes.
 
-**To change the emulation** you patch those bytes (with `DDT` / `SID`, exactly
-what the original `INSTALL` program automated):
+**Included overlays** (`overlays/*.ASM`, the authentic MicroPro release-1.07
+sources):
 
-* re-point the clear / home / cursor-address / clear-EOL code at your terminal's
-  sequences.  For a terminal without ANSI addressing, `SETXY` is the one to
-  rewrite — e.g. into the Lear-Siegler / ADM-3A form `ESC =` *row+20H* *col+20H*;
-* set `SCRNHT` / `SCRNWID` to the panel's real size.
+| File | Terminal |
+|------|----------|
+| `HAZ.ASM` | Hazeltine 1500 |
+| `LSI.ASM` | Lear-Siegler ADM-3A, Soroc IQ-120, IMSAI VIO |
+| `H89.ASM` | Heath / Zenith H89 or H19 |
+| `SOL.ASM` | Processor Technology SOL-20 |
+| `BEE.ASM` | Beehive 150 / Cromemco 3100 |
+| `VG.ASM`  | Vector Graphic FlashWriter II |
 
-There is also a **runtime** path.  `SCRINIT` watches the memory byte at `F7FFH`
-(a value the host firmware can set) and, whenever it differs from the cached
-`TERMID`, calls `SCRGEOM` to re-read it and reset the geometry on the fly — bit 0
-selects 80 vs 40 columns, the upper bits the row count — then clears the screen.
-The check is skipped while `SCRGATE` is non-zero (e.g. mid-repaint), so a size
-change is adopted at the next safe moment instead of tearing the display.
+**To build a patched `WM.COM`**, assemble the overlay for your terminal and drop
+it onto the editor:
 
-So there are three levels of "changing terminals": patch the escape **sequences**
-for a different protocol, patch `SCRNHT` / `SCRNWID` for a different size, or — on
-a machine that drives `F7FFH` — let the firmware re-announce the size at runtime.
+```
+A>ASM HAZ           ; HAZ.ASM -> HAZ.HEX  (the driver, ORG 180H)
+A>DDT WM.COM        ; load the editor at 0100H
+-IHAZ.HEX
+-R                  ; overlay the HEX onto the image at 0180H
+-G0                 ; back to CP/M
+A>SAVE 41 WM.COM    ; 10496 bytes = 41 x 256-byte pages
+```
+
+— or just use a ready-made `WMxxx.COM` (the deramp distribution ships
+`WMSOROC.COM`, `WMLSI.COM`, `WMH89.COM`, …, and `WM100.COM` for VT100/ANSI).  For
+a modern CP/M emulator, use `WM100.COM` (this build) and set the host to
+VT100/ANSI — no patching needed.  See `overlays/ReadMe.txt` and the bundled
+[`Word-Master Manual.pdf`](Word-Master%20Manual.pdf).
+
+**Hand-patching without re-assembling.**  The overlay lands at `0180H` = file
+offset `0080H` (a `.COM` loads at `0100H`, so *file offset = address − 0100H*),
+so you can poke individual bytes:
+
+| Field | Addr | File offset | Current |
+|-------|------|-------------|---------|
+| `HITE` | `01B9` | `0x00B9` | `18` (24 rows); `TXTROWS` re-derived on entering video |
+| `WID`  | `01BA` | `0x00BA` | `50` (80 cols) |
+| `EREOL` | `01BB` | `0x00BB` | `1B 5B 4B FF` (`ESC[K`), `FF`-terminated, ≤5 bytes |
+| `CLRSCRN` / `TCURSOR` code | `0180` / `0196` | `0x0080` / `0x0096` | `MVI A,ch` / `CALL OUTCHR` chains |
+
+**The IMSAI VIO auto-geometry (`F7FFH`).**  The overlay's `HITE`/`WID`/`EREOL`
+are overridden at startup when an **IMSAI VIO** memory-mapped video board is
+present: `SCRINIT` reads the VIO config byte at `F7FFH`, and if it differs from
+the cached `TERMID`, `SCRGEOM` sets `WID`/`HITE` from it (bit 0 → 80 vs 40
+columns) and forces `EREOL` to `CTL-U` — exactly the overlay comment "set
+automatically… when IMSAI VIO video display is in use."  The probe runs only when
+`CON:` in the CP/M IOBYTE is `BAT:`/`UC1:` (the gate `SCRGATE` = the overlay's
+`NOVIO` flag); for an ordinary `TTY:`/`CRT:` console it is off and the static
+overlay values stand.  So `F7FFH` is the VIO board — **not** a ZCPR3 buffer or a
+generic terminal table.
 
 ---
 
