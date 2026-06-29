@@ -1,0 +1,391 @@
+# Inside WordMaster 5.55A
+
+How WordMaster (MicroPro, 1978) actually works, recovered from the byte-exact
+disassembly in `WM.ASM`.  This note focuses on the four subsystems that make it
+tick: **virtual-buffer management**, **buffer manipulation**, **disk I/O**, and
+**screen rendering**.  Routine and variable names below are the ones used in
+`WM.ASM`; every snippet is copied from the annotated source.
+
+WordMaster is a ~10 KB `.COM` program that edits files **larger than the
+available RAM**.  It does this with a single in-memory **gap buffer** that holds
+a *window* onto the file; the rest of the file lives on disk and is paged in and
+out as the cursor moves.  Everything else — the screen, the command language,
+the Q-buffer — is built on top of that one idea.
+
+A note on portability: WordMaster issues **no `IN`/`OUT` instructions at all**.
+All I/O goes through CP/M's BDOS (files) and BIOS (console), so the same binary
+runs on any CP/M machine.  The only fixed absolute address it touches outside
+its own image is `F7FFH`, a host-supplied screen-geometry byte read at startup.
+
+---
+
+## 1. The data model: one gap buffer, a movable window
+
+The text buffer occupies all RAM from `TXTBUF` (set at install via `BUFBASE`)
+up to `BUFEND` (the top of the TPA, computed at startup).  Within it WordMaster
+keeps a classic **gap buffer**: the text is stored in two runs with a hole (the
+"gap") between them, and the gap sits exactly at the cursor.
+
+```
+ TXTBUF                                                            BUFEND
+   |  QBEG..QEND    | TXTBEG ....... GAPBEG [   gap   ] GAPEND ....... TXTEND | free |
+   | (Q-buffer)     |  text before cursor   ^cursor    text after cursor      |      |
+```
+
+| Pointer | Meaning |
+|---------|---------|
+| `TXTBEG` | first byte of buffered text (the window's start) |
+| `GAPBEG` | the cursor / insertion point; text before it sits below |
+| `GAPEND` | first text byte after the cursor |
+| `TXTEND` | end of buffered text (the window's end) |
+| `BUFEND` | top of usable RAM |
+| `QBEG`/`QEND` | a *second* gap buffer — the `^Q` scratch / macro register |
+
+Inserting a character costs one byte off the gap at `GAPBEG`; deleting one
+grows the gap.  Moving the cursor one position shuffles a single character
+across the gap.  Because `TXTBEG..TXTEND` is only a *window*, the text above
+`TXTBEG` and below `TXTEND` is on disk — that is what makes the buffer virtual.
+
+These pointers are actually one row of `(base, limit)` pairs starting at
+`BUFBEG`, which lets the same arithmetic walk the Q-buffer, the text, and the
+gap uniformly:
+
+```
+BUFBEG  QBEG  QEND   ...   TXTBAS  TXTBEG  GAPBEG  GAPEND  TXTEND  BUFEND
+```
+
+`PRSPAN` returns the span of one pair, `NEXTPR` steps to the next, and `BUFSUM`
+sums every span to get the total bytes in use — the basis of all the
+free-space calculations.
+
+---
+
+## 2. Buffer manipulation: moving the gap, inserting, deleting
+
+### Moving the cursor = moving the gap (`PUTCUR`)
+
+`PUTCUR` moves the edit cursor to an arbitrary buffer address `DE` by sliding
+the gap there.  It range-checks the target, then slides the gap left or right:
+
+```asm
+PUTCUR:
+	PUSH	B
+	PUSH	D
+	PUSH	H
+	XCHG
+	LHLD	TXTBEG
+	CALL	CMP16
+	CC	PUTCERR        ; target < TXTBEG  -> 'PUTCUR ERR'
+	LHLD	TXTEND
+	INX	H
+	CALL	CMP16
+	CNC	PUTCERR        ; target > TXTEND  -> 'PUTCUR ERR'
+	LHLD	GAPBEG
+	INX	H
+	CALL	CMP16
+	JNC	L0F0D          ; target after the gap -> slide right
+	XCHG
+	LXI	D,TXTBEG
+	JMP	L1E28          ; slide the gap LEFT (cursor moved up/left)
+```
+
+The two slides are the primitives `L1E05` (right: copy after-gap text *down*
+over the gap with `MEMCPY`) and `L1E28` (left: copy before-gap text *up* with
+the reverse copy `MEMCPYR`).  Each rewrites the boundary pointers afterward so
+`GAPBEG`/`GAPEND` straddle the new position.  The general "move the gap to
+address `DE`" routine is `PUTHOLE`, which chains region slides
+(`HOLEUP`/`HOLEDN`) so the Q-buffer and text shift correctly.
+
+### Inserting
+
+`PUTGAP` is the low-level insert: ensure a free byte (`GAPRSV`), store the
+character at the gap, advance `GAPBEG`, and update the disk record marks:
+
+```
+PUTGAP  ->  GAPRSV (need a free gap byte?)
+              gap empty?  ->  MKGAP  (relocate text / page out to make room)
+            store char at [GAPBEG], GAPBEG++, UPDMARK
+```
+
+Block inserts (paste, file read, search-and-replace) go through `INSBLK` /
+`INSSTR`, which loop over chunks calling `MKGAP` then `CPYGAP` (copy bytes into
+the gap, masking the high bit).
+
+### Making room — and the virtual-buffer hook
+
+When the gap is exhausted, `MKGAP` is where the in-RAM model meets the disk:
+
+```asm
+MKGAP:
+	PUSH	B
+	PUSH	D
+	PUSH	H
+L0C6B:
+	CALL	PRSPAN         ; is there already gap room?
+	MOV	A,B
+	ORA	A
+	JNZ	POPRET         ;   yes -> done
+	CALL	BUFSUM         ; total bytes in use
+	MOV	A,D
+	ORA	A
+	JNZ	L1E4C          ; can relocate text within RAM? do it (PUTHOLE)
+	CALL	MKROOM         ; else PAGE TEXT OUT TO DISK to free RAM
+	JNC	L0C6B          ; got room -> retry
+	CALL	ERRMSG
+	DB	'MEM FULL',0H  ; truly out of memory
+```
+
+So an ordinary keystroke can, transparently, trigger a disk write.
+
+### Deleting
+
+Deletes simply swallow text into the gap.  `DELTO` removes everything between
+the cursor and address `HL` by extending `GAPBEG` backward or `GAPEND` forward;
+`DELL`/`DELR` are the single-character left/right cases, and `DELLN` =
+`GOLINE` + `DELTO` deletes whole lines.
+
+---
+
+## 3. Virtual-buffer management: paging the window in and out
+
+The buffer is a sliding window over the file.  Two disk sides feed it:
+
+* **input** — the original file (FCB at `005C`, "more data" flag `005B`) and
+  the backup file (`BAKFCB`, flag `BAKRDY`).  Read forward into the `TXTEND`
+  side as the cursor advances.
+* **output** — text that scrolls off the `TXTBEG` side is written forward to
+  `OUTFCB` (the new version of the file).  Because `OUTFCB` is addressed by
+  absolute record number, the window can later be re-read backward from it.
+
+```
+        on disk (output)            in RAM (window)             on disk (input)
+  +---------------------+   TXTBEG +-----------------+ TXTEND  +----------------+
+  |  already written    | <------- |  text + gap     | ------> |  not yet read  |
+  |  (re-readable via   | PAGEOUT  |                 | PAGEIN  |  (source /     |
+  |   REWIND)           | SPILL    |                 | READAH  |   backup file) |
+  +---------------------+          +-----------------+         +----------------+
+```
+
+| Routine | Job |
+|---------|-----|
+| `PAGEOUT` | write one 128-byte sector at `TXTBEG` to `OUTFCB`; `TXTBEG += 128` |
+| `SPILL` | write-behind a *batch* of sectors (frees several KB at once) |
+| `PAGEIN` | read one input record onto the `TXTEND` side |
+| `READAH` | read-ahead a *batch* of input records |
+| `FILLBUF` | top the window up from input (used at startup and on demand) |
+| `REWIND` | re-read previously spilled text back from `OUTFCB` (scroll up) |
+| `FLUSHTX` | write *all* buffered text out to `OUTFCB` |
+| `SAVCLO` | flush everything + final partial sector, then close `OUTFCB` |
+| `PAGEDIR` | page in the current scroll direction (`REWIND` back / `FILLBUF` fwd) |
+| `PAGEWIN`/`PGNEED` | keep `PGMARGN` worth of text buffered around the cursor |
+
+### Knowing what is already buffered
+
+After every gap move, `UPDMARK` recomputes three **file-record marks** so the
+pager knows which records are currently in RAM versus on disk:
+
+* `OUTREC` — the `TXTBEG` / output-write position (high-water of spilled text)
+* `SRCREC` / `BAKREC` — the `GAPEND` / input-read positions (low-water)
+
+`PAGEOUT` compares against these to skip rewriting a record that `REWIND` had
+already pulled back, and `PAGEIN` uses them to choose the source vs. backup file.
+
+### Tuning to memory size
+
+At startup `INIT` scales the paging behaviour to the machine (see the block
+comment on `L0345`).  From `H`, the high byte of `BUFEND` (≈ the buffer size in
+256-byte pages):
+
+* `PGSCALE = ((H>>3) + 2) AND 3CH`, `PGSCAL2 = PGSCALE*2` — batch sizing for `SPILL`
+* `PGMARGN = max(PGSCALE, 8)` — paging low-water margin (read as `PGMARGN*256` bytes)
+* `BUFLO = 1024` (fixed reserve)
+* a buffer of ≥ `64H` pages (~25 KB) is "large": `BUFHI = 2048`, `IOBATCH = 16`;
+  otherwise `BUFHI = 1024`, `IOBATCH = 8`.
+
+So bigger machines page in larger gulps and keep a deeper margin — fewer, larger
+disk transfers per edit.
+
+### The save dance (`ENDEDIT`)
+
+Finishing a file is the classic three-step rename:
+
+```
+ENDEDIT:  SAVCLO              ; flush all remaining text to OUTFCB, close it
+          if not NEWFIL:  RENAME source  -> name.BAK     (BAKEXT = 'BAK')
+          RENAME OUTFCB  -> the original name/type        (new file takes over)
+```
+
+---
+
+## 4. Disk I/O: a random-record engine over BDOS
+
+All transfers are **128-byte records**.  WordMaster keeps an absolute record
+number in the FCB (`FCB+22/23`) and re-derives the CP/M extent and current
+record from it on every access, so files can be **seeked freely** — essential
+for `REWIND`.
+
+### `SETREC` — position an FCB
+
+```asm
+SETREC:
+	PUSH	B
+	MOV	B,A            ; B = mode (write/create vs read)
+	PUSH	H
+	LXI	H,22H
+	DAD	D
+	CALL	LDHLI          ; HL = absolute record number (FCB+22/23)
+	MOV	A,L
+	ANI	7FH
+	MOV	C,A            ; C = record within extent (0..127)
+	DAD	H
+	MOV	A,H            ; A = extent number (high bits)
+	LXI	H,0CH
+	DAD	D
+	CMP	M              ; same extent already open?
+	JZ	L21A0          ;   yes -> just set CR + DMA
+	...                    ;   no  -> close old extent, open/create the new one
+```
+
+It also sets the DMA address to wherever the caller wants the record (often
+straight into the text buffer at `TXTEND`, so reads land in place with no copy).
+
+### The record primitives
+
+| Routine | Job |
+|---------|-----|
+| `RDSEC` | BDOS read one record into `[HL]`; carry on EOF |
+| `RDNEXT` / `RDPREV` | `RDSEC` then record++ / record-- then `RDSEC` |
+| `WRSEC` | BDOS write one record from `[HL]` |
+| `WRREC` | `WRSEC` + extent creation and `'DISK FULL'` handling |
+| `WRRECA` / `WRRECP` | write then advance / poll-break then write |
+| `RECINC` / `RECDEC` | adjust the record number by ±1 |
+
+### Calling BDOS
+
+`BDOSC` is the generic "call BDOS with the function number stored inline after
+the `CALL`" helper — it reads the byte via its own return address, so the call
+site reads naturally:
+
+```asm
+RDSEC:
+	CALL	GETKEY         ; drain the keyboard while we're here
+	XRA	A
+	CALL	SETREC
+	JC	L20C5
+	CALL	BDOSC
+	DB	14H            ; <- BDOS function 14H = read sequential
+	ORA	A
+	DCR	A
+	RNZ
+```
+
+`BDOSFN` is the same idea wrapped to preset the DMA to the default `0080H`,
+used for the whole-FCB calls (`OPENF`/`CLOSEF`/`DELF`/`MAKEF`/`RENF`).
+
+### Sector staging and cleanup
+
+* `SECBUF` (128 bytes) is the staging area for partial records.
+* `STAGSEC` copies a short final line into `SECBUF` and pads the tail with
+  `1AH` (`^Z`, CP/M's text EOF) so it can be written as a full sector.
+* `CLNSEC` post-processes a freshly read input sector: it strips bit 7 of every
+  byte (clearing parity / WordStar soft markers) and stops at the first `^Z`,
+  returning the live byte count.
+
+---
+
+## 5. Screen rendering
+
+WordMaster keeps a software model of the screen and repaints lazily — only the
+parts that changed, and only as far as pending type-ahead lets it.
+
+### The cursor / window model
+
+| Var | Meaning |
+|-----|---------|
+| `CURROW` / `CURCOL` | the physical cursor row / column (one 16-bit word) |
+| `TXTROWS` | text rows in the window (`SCRNHT - 2`) |
+| `WINROW` | the cursor line's row *within* the window (signed; the scroll position) |
+| `GOALCOL` | the column vertical motion tries to keep |
+| `SCRNOK` / `CURLOK` | "body is up to date" / "cursor line is up to date" flags |
+| `REDRAW` / `DSPADJ` | full-redraw-needed / deferred-scroll-fixup flags |
+
+### Terminal output
+
+The lowest layer talks to the BIOS through `BIOSC`, which jumps via the
+warm-boot vector at `0001H` plus an offset (`CONST`/`CONIN`/`CONOUT`).  Cursor
+addressing is built from ANSI escapes (`CLRHOM` = `ESC[2J`, `SETXY` =
+`ESC[row;colH`, `GOROW` moves to a row only when it changed).
+
+`CONOUT` is the character-output workhorse.  It translates unprintables for
+display (`ESC`→`'$'`, `DEL`→`'~'`, other controls to `^X`), expands a tab to
+spaces, and — crucially — records each tab's width in a per-line **tab
+history** (`TABHIST`, walked by `TABPTR`) so that backspacing over a tab
+(`BSCHAR`) erases exactly the right number of columns.
+
+### The repaint pipeline (`REFRESH`)
+
+```
+REFRESH
+  SCRINIT          ; ensure terminal geometry is configured (from F7FFH)
+  DRWFLAG          ; are SCRNOK & CURLOK & 269D all set? (nothing to do)
+  DSPADJ set?  ->  SCRLFIX        ; reconcile WINROW after an off-window edit
+  LAYOUT           ; place the visible lines; scroll so the cursor row fits
+                   ;   ('FILE LINE LONGER THAN ENTIRE SCRN' if a line won't fit)
+  SCRNOK clear? -> PAINT          ; full body repaint, then set SCRNOK
+  CURLOK clear? -> paint the cursor line, reposition
+  finish: GOSAV + the insert-mode indicator; set CURLOK
+```
+
+`PAINT` clears the screen and streams the buffered text from the window top
+through `CONOUT`, one screen line per loop — `GETCNT` for the run before the
+gap, `RGET` for the text after it — polling `RPOLL` throughout so a burst of
+type-ahead can cut a slow repaint short and stay responsive.
+
+### Measuring the layout (`MEASURE` / `MEASCUR`)
+
+Before painting, `MEASURE` walks the buffer around the cursor and fills a set of
+snapshot variables (`WINBOT`, `WINAFT`, `LINTOP`, `CURSPOS`, `BOTROWS`,
+`MCROW`).  It is driven by `WINROW` and by `MEASCUR`, which scans the text from
+the window's low bound up to the cursor — advancing a virtual column/row with
+`STEPPOS` (wrapping at `SCRNWID`, expanding tabs) — to find the cursor's exact
+screen cell.
+
+A subtle but important detail: `MEASURE` also raises the `PAGEOUT` write-limit
+(`L2745`) to the window top, so **text that is currently on screen is never
+spilled to disk**.  This is where rendering ties back into the virtual buffer.
+
+### Scrolling
+
+Line scrolls (`^W`/`^Z`) and page scrolls (`^R`/`^C`) adjust `WINROW` and emit
+line feeds via `FEEDNL` until the cursor line reaches its target row `LINTOP`.
+When a scroll runs off the buffered window, `SCRLST` repositions the cursor and
+calls `PAGEDIR`, so scrolling transparently pages the file window in the right
+direction — the rendering layer and the virtual buffer working as one.
+
+---
+
+## 6. Putting it together — typing a character
+
+A single keystroke exercises all four subsystems:
+
+1. **Input.** The key is read from the type-ahead ring (`GETBUF` ← `KBRING`),
+   which `GETKEY` has been filling opportunistically during idle moments and
+   long operations (so nothing is lost).
+2. **Buffer manipulation.** `INSCHR` → `PUTGAP` stores it at `GAPBEG`.
+3. **Virtual buffer.** If the gap was empty, `PUTGAP`→`GAPRSV`→`MKGAP`→`MKROOM`
+   pages a batch of text out to `OUTFCB` (`SPILL`) to free RAM — invisibly.
+4. **Disk I/O.** That spill is `PAGEOUT`→`WRRECP`→`WRREC`→`WRSEC`→`SETREC` +
+   `BDOSC 15H` (write sequential).
+5. **Rendering.** The edit clears `SCRNOK`/`CURLOK`; the next `REFRESH` runs
+   `MEASURE` + `LAYOUT`, repaints the affected line through `CONOUT`, and
+   `GOSAV`s the cursor back.
+
+The result is a full-screen editor, with seekable virtual files and
+type-ahead, running in about 10 KB on a machine that may have less RAM than the
+file being edited — which in 1978 was the whole point.
+
+---
+
+*See `WM.ASM` for the fully annotated source and `PROJECT.md` for the build /
+verify steps (`disasm.py` regenerates `WM.ASM`; `build.py` reassembles it under
+CP/M and confirms a byte-exact match against the original `WM.COM`).*

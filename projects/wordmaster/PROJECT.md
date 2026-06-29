@@ -21,6 +21,7 @@ seeds / labels / region overrides, and `disasm.py` emits the `.ASM`.
 | `wm_map.py` | annotation map: SEEDS, PTR_TABLES, INLINE_CALLS, LABELS, … |
 | `build.py` | reassembles `WM.ASM` under CP/M and diffs against `WM.COM` |
 | `WM.ASM` | generated disassembly (run `disasm.py` to regenerate) |
+| `WM.md` | design notes: virtual-buffer, buffer manipulation, disk I/O, rendering |
 
 ## Toolchain
 
