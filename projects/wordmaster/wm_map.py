@@ -62,6 +62,12 @@ LABELS = {
     # low-level helpers
     0x1F95: 'LDHLI',    # HL <- word pointed to by HL
     0x0D4A: 'ADDAHL',   # HL <- HL + A (unsigned)
+    0x1F9F: 'CMP16',    # 16-bit compare DE vs HL (flags only)
+    # editor screen state (block at 2680; see TXTROWS block comment)
+    0x2680: 'TXTROWS',  # text rows in the edit window (screen height - 2)
+    0x2683: 'CURROW',   # cursor's current row within the window
+    0x2697: 'OLDROW',   # previous CURROW (redraw compares against it)
+    0x26A3: 'INSMOD',   # typing mode flag, toggled by ^O, tested by INSCHR
     # console / string I/O
     0x234E: 'GETKEY',   # read the next input keystroke
     0x246C: 'COLADV',   # advance CURCOL for the char in A (tab-aware)
@@ -131,6 +137,19 @@ BLOCK_COMMENTS = {
     0x1F95: ("LDHLI -- HL <- the 16-bit word pointed to by HL (load indirect).\n"
              "Used e.g. by KEYDISP to fetch a handler address out of VKTAB."),
     0x0D4A: "ADDAHL -- HL <- HL + A, unsigned (8-bit index into a table at HL).",
+    0x1F9F: ("CMP16 -- 16-bit unsigned compare of DE against HL: sets flags from\n"
+             "the high bytes (D-H), or the low bytes (E-L) when the high bytes are\n"
+             "equal.  A is preserved; only the flags are returned."),
+    0x2680: ("TXTROWS -- start of the editor screen-state block (2680..26A8).\n"
+             "Holds the number of text rows in the edit window (screen height minus\n"
+             "the 2 status/command rows); set at startup and used as the row limit\n"
+             "by the cursor-movement and redraw code."),
+    0x2683: ("CURROW -- the cursor's current row within the edit window.  Zeroed\n"
+             "temporarily to force a redraw from the top, and copied to OLDROW so\n"
+             "the redraw can detect that the cursor moved."),
+    0x26A3: ("INSMOD -- typing mode flag, toggled by the ^O command.  INSCHR tests\n"
+             "it to choose the insert vs. overwrite path when a printable key is\n"
+             "typed."),
     0x234E: ("GETKEY -- return the next input keystroke (handles the type-ahead /\n"
              "repeat buffer).  KEYDISP reads it, then stores it in CURKEY."),
     0x246C: ("COLADV -- update CURCOL for the output character in A: CR/LF are\n"
