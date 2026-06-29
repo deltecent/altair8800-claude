@@ -87,6 +87,36 @@ that the code/data split and every operand is correct.  The steps:
 - [x] `ASM` + `LOAD` (single self-contained `.ASM`, `ORG 0100H`)
 - [ ] `M80` + `L80`
 
+## How the SIMH altair8800 simulator is used
+
+Yes — the simulator is the execution substrate for the whole verify step.  The
+assembly is never built with a host-side reimplementation; it is built by the
+*real* CP/M `ASM` + `LOAD`, running on the *real* SIMH `altair8800` 8080
+simulator.  That is what makes "byte-exact" meaningful: the same toolchain that
+produced the original `WM.COM` is what reproduces it.
+
+- **Driver.**  `build.py` drives the sim through the shared `simdrive` driver
+  (`../../simdrive/simdrive.py`), run via `../../simdrive/run` (the bundled venv
+  with `simdrive` importable and `cwd` set to this project).  `simdrive` spawns
+  the actual `altair8800` binary under a pty (via `pexpect`), boots CP/M, and
+  types at the console — no DSK-image surgery.
+- **Boot config (`altair8800.ini`).**  `set throttle 50K/1` (keep host CPU sane
+  at the prompt), `attach dsk0 CPM22-8MB-56K-SIM.DSK` (MITS 88-DCDD controller,
+  the 8 MB serial-drive CP/M image), `boot dsk0`.  Its `A0>` prompt is what the
+  driver waits on.
+- **File transfer.**  `simdrive` uses CP/M's **R** (host→guest) and **W**
+  (guest→host) utilities to move files across the boundary: `R WM.ASM` reads the
+  host source onto the disk; `W WM.PRN T` / `W WMT.COM` copy the listing and the
+  built binary back out.  Host source is CRLF-normalized on the way in (CP/M
+  `ASM` loops forever on LF-only files).
+- **What runs in the sim vs. on the host.**  `trace.py`, `wm_map.py`, and
+  `disasm.py` are pure host Python and never touch the simulator — they only
+  read `WM.COM`'s bytes and emit text.  The simulator is used *only* by
+  `build.py`, and *only* to assemble (`ASM WM` / `LOAD WM`) and verify.
+
+See `../../SIMULATOR.md` for the full driver API, file-transfer rules, and the
+console-debugging commands (`^E` / breakpoints / `S` / `N` / `REG` / `M`).
+
 ## Build steps
 
 ```text
