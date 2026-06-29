@@ -59,6 +59,10 @@ NAMES = {
 # reasoning behind each.  Naming only — the emitted bytes are unchanged.
 LABELS = {
     0x0005: 'BDOS',
+    # terminal / install configuration block (patched at install time)
+    0x01B9: 'SCRNHT',   # screen height in rows (here 18H = 24); TXTROWS=SCRNHT-2
+    0x01BA: 'SCRNWID',  # screen width in columns (here 50H = 80)
+    0x01BB: 'CLREOL',   # clear-to-end-of-line sequence (ESC [ K), FFH-terminated
     # low-level helpers
     0x1F95: 'LDHLI',    # HL <- word pointed to by HL
     0x0D4A: 'ADDAHL',   # HL <- HL + A (unsigned)
@@ -70,6 +74,7 @@ LABELS = {
     0x268F: 'SAVROW',   # saved snapshot of CURROW (cursor/scroll math)
     0x2690: 'GOALCOL',  # target/stop column (F0H = end of line)
     0x269E: 'DSPADJ',   # deferred display-fixup flag; triggers the scroll fix
+    0x2699: 'REDRAW',   # full-redraw-needed flag (set by ^O; tested atop refresh)
     0x26A3: 'INSMOD',   # typing mode flag, toggled by ^O, tested by INSCHR
     # console / string I/O
     0x234E: 'GETKEY',   # read the next input keystroke
@@ -143,6 +148,12 @@ BLOCK_COMMENTS = {
     0x1F9F: ("CMP16 -- 16-bit unsigned compare of DE against HL: sets flags from\n"
              "the high bytes (D-H), or the low bytes (E-L) when the high bytes are\n"
              "equal.  A is preserved; only the flags are returned."),
+    0x01B9: ("SCRNHT -- configured screen height in rows (patched at install).\n"
+             "TXTROWS is derived as SCRNHT-2.  Followed by SCRNWID (width) and\n"
+             "CLREOL (the clear-to-end-of-line escape sequence, ESC [ K, FFH-term)."),
+    0x2699: ("REDRAW -- nonzero means the whole screen needs repainting.  ^O sets\n"
+             "it (FFH) since toggling INSMOD changes the status line; the refresh\n"
+             "path tests it and falls through to the full redraw when set."),
     0x2680: ("TXTROWS -- start of the editor screen-state block (2680..26A8).\n"
              "Holds the number of text rows in the edit window (screen height minus\n"
              "the 2 status/command rows); set at startup and used as the row limit\n"
