@@ -369,6 +369,21 @@ LABELS = {
     # --- scratch paging counts (computed at INIT) --------------------------
     0x272B: 'PGSCALE',  # memory-scaled paging count ((BUFEND>>11)+2)&3C
     0x272E: 'PGSCAL2',  # = PGSCALE*2 (used by SPILL's record arithmetic)
+    # --- referenced cells that resolve to constants, mid-string data, or
+    #     into-the-middle-of-an-instruction overlap targets (emit as EQUs) ----
+    0x0146: 'RELMSG',   # release/serial sign-on line (printed before BANNER)
+    0x0143: 'CRLFB',    # CR,LF byte pair the Append command inserts (via INSAT)
+    0x0443: 'BAKTYP',   # the '$$$' type tail of the WMBACKUP$$$ name (at L043B)
+    0x01C1: 'PADCLS',   # clear-screen pad/delay count (=0EFH; a byte of HOME's CALL)
+    0x01C2: 'PADROW',   # cursor-move pad/delay count (=01H; the next byte)
+    0x0200: 'PGINIT',   # initial paging-window limit (200H) set by CMDINI
+    0x0D80: 'RESVMEM',  # reserved-memory floor (0D80H) for the 'QBUF FULL' test
+    0x274B: 'CPMNEW',   # nonzero = CP/M 2.x+; 0 selects the old-CP/M fallback paths
+    0x02B2: 'VEROLD',   # old-CP/M path: XRA A; STA CPMNEW=0 (overlaps CPI 0AFH)
+    0x0774: 'SETFWD',   # XRA A then L074E (DIRFLG=0, CMDCNT=HL); overlaps CPI 0AFH
+    0x0FD4: 'RFDCX',    # REFRESH overlap entry: DCX H; INX B; then re-read L269D
+    0x032B: 'SKIPB8',   # byte the dead 'LDA' at 0FD3 reads -- an LDA-skip artifact
+    0x019F: 'PFNOLD',   # arg for the old-CP/M (CPMNEW=0) parse path; effectively unused
 }
 
 LINE_COMMENTS = {}
@@ -718,6 +733,14 @@ BLOCK_COMMENTS = {
              "buffer window as the scan runs off either end.  Returns the target\n"
              "buffer address; the L/move-line commands hand it to PUTCUR."),
 
+    0x02AF: ("Version gate.  Falling through sets CPMNEW=0FFH (CP/M 2.x+); the\n"
+             "version-check branches instead jump to VEROLD -- the 0AFH byte inside\n"
+             "this CPI 0AFH -- which runs as XRA A; STA CPMNEW, leaving CPMNEW=0 to\n"
+             "select the old-CP/M fallback paths (PFNOLD, the L2052 dead paths)."),
+    0x0FD3: ("LDA-skip trick.  Read normally this 'LDA SKIPB8' just absorbs the next\n"
+             "two bytes as its address operand and discards A; the JZ at 0FC4 instead\n"
+             "targets RFDCX (0FD4, mid-operand), running those bytes as DCX H; INX B\n"
+             "before both paths re-read L269D.  SKIPB8 is not real data."),
     # === Startup / main loop ================================================
     0x0100: ("START -- the CP/M entry point.  Two jumps select how WordMaster will\n"
              "exit when editing ends: the normal entry (0100 -> RUN) returns to\n"
