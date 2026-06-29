@@ -408,6 +408,13 @@ LABELS = {
     0x1EAC: 'NEXTPR',   # advance HL to the next pointer pair; CY past the array end
     0x1EBC: 'HOLEUP',   # slide one region up (MEMCPY) to grow the gap (PUTHOLE)
     0x1ED8: 'HOLEDN',   # slide one region down (MEMCPYR) to grow the gap (PUTHOLE)
+    # --- file-finish / rename helpers (see ENDEDIT block comment) ----------
+    0x206D: 'RENAME',   # rename file (FCB at DE) to the 3-byte type at HL, same name
+    0x1FF9: 'ZERORR',   # zero the FCB random-record bytes (FCB+22/23)
+    0x2008: 'CLOSEC',   # close the file on the FCB at DE if its open flag is set
+    0x2005: 'CLSBAK',   # CLOSEC on BAKFCB
+    0x2022: 'KILLBAK',  # close then delete the WMBACKUP$$$ file (BAKFCB)
+    0x2034: 'DELRST',   # delete the FCB's file, then ZERORR (prep a fresh file)
 }
 
 LINE_COMMENTS = {}
@@ -815,6 +822,19 @@ BLOCK_COMMENTS = {
              "as the text (MKGAP, then INSSTR / INSBLK / CPYGAP), guarded by QROOM\n"
              "('QBUF FULL').  QEXEC feeds QBEG to CMDISP under a CKSTACK guard, so a\n"
              "runaway macro raises 'STACK OVFL' rather than crashing."),
+
+    # === Edit-finish / .BAK rename =========================================
+    0x0468: ("ENDEDIT -- finish the current file: the save half of the lifecycle\n"
+             "INIT/CMDLP opened.  SAVCLO flushes all remaining buffered text to\n"
+             "OUTFCB and closes it.  Then, unless this is a NEWFIL, the original\n"
+             "source (005C) is RENAMEd to type BAKEXT ('BAK'), creating name.BAK;\n"
+             "finally OUTFCB is RENAMEd to the original type (at 0065) so the freshly\n"
+             "written file takes the original name.  EDEND ('E') calls it, deletes\n"
+             "WMBACKUP$$$ and exits; EDNEXT ('H') calls it then re-inits for the\n"
+             "next file."),
+    0x206D: ("RENAME -- rename the file on the FCB at DE to a new 3-byte type at HL,\n"
+             "keeping the name: copy the old name into the FCB new-name field\n"
+             "(FCB+16), overwrite that copy's type (FCB+25) with [HL], then RENF."),
 
     # === Block file I/O (Y / W commands) ====================================
     0x19DF: ("YANKF / WRITEF -- the Y and W commands move blocks between the edit\n"

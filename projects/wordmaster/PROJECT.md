@@ -115,6 +115,9 @@ Named so far (all in `wm_map.py`, verified by access-site analysis):
   helpers `INSBLK` `INSSTR` `CPYGAP`
 - **Block file I/O**: `YANKF` (Y) `WRITEF` (W) over `AUXFCB`, with `GETFCB`
   (parse filename) and `WRBLK`
+- **Edit-finish / .BAK rename**: `ENDEDIT` (save dance: `SAVCLO`, rename
+  original→`.BAK`, rename `OUTFCB`→original) via `RENAME`; file cleanup
+  `CLOSEC`/`CLSBAK`/`KILLBAK`/`DELRST`/`ZERORR`
 - **Scroll-step paging layer**: `SCRLST` `MKROOM` `PAGEWIN` `PGNEED` (+ margin
   `PGMARGN`) — ties cursor movement / whole-file search to disk paging
 - **MEASURE snapshot vars**: `BOTROWS` `WINBOT` `WINAFT` `LINTOP` `CURSPOS`

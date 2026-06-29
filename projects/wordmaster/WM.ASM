@@ -425,7 +425,7 @@ L043B:
 	DB	'WMBACKUP$$$'
 EDNEXT:
 	CALL	ENDEDIT
-	CALL	L2005
+	CALL	CLSBAK
 	DB	'!\',0H
 	MOV	A,M
 	STA	6CH
@@ -444,6 +444,15 @@ ABORT:
 	LHLD	SAVSP
 	SPHL
 	RET
+
+;ENDEDIT -- finish the current file: the save half of the lifecycle
+;INIT/CMDLP opened.  SAVCLO flushes all remaining buffered text to
+;OUTFCB and closes it.  Then, unless this is a NEWFIL, the original
+;source (005C) is RENAMEd to type BAKEXT ('BAK'), creating name.BAK;
+;finally OUTFCB is RENAMEd to the original type (at 0065) so the freshly
+;written file takes the original name.  EDEND ('E') calls it, deletes
+;WMBACKUP$$$ and exits; EDNEXT ('H') calls it then re-inits for the
+;next file.
 ENDEDIT:
 	CALL	SAVCLO
 	LXI	H,NEWFIL
@@ -451,16 +460,16 @@ ENDEDIT:
 	ORA	A
 	LXI	D,5CH
 	LXI	H,BAKEXT
-	CZ	L206D
+	CZ	RENAME
 	LXI	D,OUTFCB
 	LXI	H,65H
-	JMP	L206D
+	JMP	RENAME
 EDORIG:
 	CALL	ASKABRT
 	JNZ	CMDLP
-	CALL	L2005
+	CALL	CLSBAK
 	LXI	D,OUTFCB
-	CALL	L2008
+	CALL	CLOSEC
 	DB	'!l',0H
 	JMP	L0453
 ASKABRT:
@@ -4549,7 +4558,7 @@ OPENF:
 	CALL	BDOSFN
 	DB	0FH	;.
 	INR	A
-L1FF9:
+ZERORR:
 	PUSH	H
 	LXI	H,23H
 	DAD	D
@@ -4558,9 +4567,9 @@ L1FF9:
 	MVI	M,0H
 	POP	H
 	RET
-L2005:
+CLSBAK:
 	LXI	D,BAKFCB
-L2008:
+CLOSEC:
 	DCX	D
 	DCX	D
 	LDAX	D
@@ -4577,9 +4586,9 @@ CLOSEF:
 	RNZ
 	CALL	FATAL
 	DB	'CLOSE ERR',0H
-L2022:
+KILLBAK:
 	LXI	D,BAKFCB
-	CALL	L2008
+	CALL	CLOSEC
 
 ;DELF -- BDOS delete the file named by the FCB.
 DELF:
@@ -4589,9 +4598,9 @@ DELF:
 	CALL	L20C5
 	INX	D
 	JMP	L20C5
-L2034:
+DELRST:
 	CALL	DELF
-	CALL	L1FF9
+	CALL	ZERORR
 
 ;MAKEF -- BDOS create the file; FATAL 'DIRECTORY FULL' if it fails.
 MAKEF:
@@ -4622,7 +4631,11 @@ L2062:
 	INR	A
 L206C:
 	RET
-L206D:
+
+;RENAME -- rename the file on the FCB at DE to a new 3-byte type at HL,
+;keeping the name: copy the old name into the FCB new-name field
+;(FCB+16), overwrite that copy's type (FCB+25) with [HL], then RENF.
+RENAME:
 	PUSH	B
 	PUSH	D
 	PUSH	H
@@ -4687,7 +4700,7 @@ WRREC:
 	DCX	H
 	MOV	A,M
 	ORA	A
-	CZ	L2034
+	CZ	DELRST
 	MVI	M,0FFH
 	POP	H
 	CALL	WRSEC
@@ -4701,7 +4714,7 @@ WRREC:
 	LDA	BAKRDY
 	ORA	A
 	PUSH	D
-	CZ	L2022
+	CZ	KILLBAK
 	POP	D
 	POP	PSW
 	CALL	WRSEC
