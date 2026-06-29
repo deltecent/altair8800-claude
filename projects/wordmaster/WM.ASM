@@ -2207,7 +2207,7 @@ RPOLL:
 	PUSH	H
 	CALL	GETKEY
 	LXI	B,6H
-	LHLD	L25B7
+	LHLD	KBTAIL
 	XCHG
 	DCX	D
 L106B:
@@ -2217,7 +2217,7 @@ L106B:
 	LDAX	D
 	INR	A
 	JNZ	L107A
-	LXI	D,L25B9
+	LXI	D,KBRING
 	LDAX	D
 	INR	A
 L107A:
@@ -3398,7 +3398,7 @@ L18D0:
 	JZ	L18D0
 	CALL	SCRINIT
 L18DD:
-	CNC	L2322
+	CNC	GETBUF
 	JMP	POPRET
 
 ;SCRINIT -- when auto-config is enabled (the L2749 gate is 0), read the
@@ -5076,9 +5076,9 @@ PUTSTR0:
 	CALL	CONOUT
 	INX	H
 	JMP	PUTSTR0
-L2322:
+GETBUF:
 	PUSH	H
-	LHLD	L25B7
+	LHLD	KBTAIL
 	MOV	A,M
 	ORA	A
 	JZ	L2340
@@ -5088,9 +5088,9 @@ L2322:
 	MOV	A,M
 	INR	A
 	JNZ	L2337
-	LXI	H,L25B9
+	LXI	H,KBRING
 L2337:
-	SHLD	L25B7
+	SHLD	KBTAIL
 	CALL	GETKEY
 	POP	PSW
 	POP	H
@@ -5100,35 +5100,43 @@ L2340:
 L2341:
 	CALL	KBDIN
 	ANI	7FH
-	CALL	L239C
+	CALL	VIDECHO
 	JZ	L2341
 	ORA	A
 	RET
 
-;GETKEY -- return the next input keystroke (handles the type-ahead /
-;repeat buffer).  KEYDISP reads it, then stores it in CURKEY.
+;GETKEY -- the PRODUCER side of the type-ahead system.  Polled all
+;over the editor (via POLLBRK and the redraw/disk loops) so keystrokes
+;are captured even during long operations: if KBDST reports a key it
+;is read (KBDIN, masked to 7 bits), passed through VIDECHO (^V echo),
+;and appended to the ring KBRING at the write pointer KBHEAD (0 marks
+;an empty slot; an FFH sentinel wraps the pointer back to KBRING).  A
+;full ring beeps ('!' + BEL) and forces a redraw.  GETBUF (2322) is
+;the CONSUMER: it returns the next char from the read pointer KBTAIL,
+;or reads one live when the ring is empty.  WAITKEY/POLLKEY pull the
+;actual command key through GETBUF; KEYDISP then stores it in CURKEY.
 GETKEY:
 	PUSH	H
 L234F:
 	CALL	KBDST
 	JZ	L2395
 L2355:
-	LHLD	L25B5
+	LHLD	KBHEAD
 	MOV	A,M
 	ORA	A
 	JNZ	L2383
 	CALL	KBDIN
 	ANI	7FH
-	CNZ	L239C
+	CNZ	VIDECHO
 	JZ	L234F
 	MOV	M,A
 	INX	H
 	MOV	A,M
 	INR	A
 	JNZ	L2372
-	LXI	H,L25B9
+	LXI	H,KBRING
 L2372:
-	SHLD	L25B5
+	SHLD	KBHEAD
 	MOV	A,M
 	ORA	A
 	JNZ	L2383
@@ -5147,12 +5155,16 @@ L2391:
 	ORI	1H
 	RET
 L2395:
-	LHLD	L25B7
+	LHLD	KBTAIL
 	MOV	A,M
 	ORA	A
 	POP	H
 	RET
-L239C:
+
+;VIDECHO -- the ^V (16H) 'echo next char(s) to video' handler in the
+;key stream: on ^V, read the following char and echo it (OUTCHR), plus
+;one more if it is ESC (so an escape pair echoes).  Returns 0 = eaten.
+VIDECHO:
 	CPI	16H
 	RNZ
 	CALL	KBDIN
@@ -5222,9 +5234,9 @@ CKBRK:
 	RZ
 	PUSH	B
 	PUSH	H
-	LXI	H,L25B9
-	SHLD	L25B5
-	SHLD	L25B7
+	LXI	H,KBRING
+	SHLD	KBHEAD
+	SHLD	KBTAIL
 	MVI	C,64H
 	XRA	A
 L2415:
@@ -5505,11 +5517,11 @@ L25A7:
 	DB	0A9H,25H	;.%
 L25A9:
 	DB	0FFH,0H,0H,0H,0H,0H,0H,0H,0H,0H,0H,0FFH	;............
-L25B5:
+KBHEAD:
 	DB	0B9H,25H	;.%
-L25B7:
+KBTAIL:
 	DB	0B9H,25H	;.%
-L25B9:
+KBRING:
 	DB	0H,0H,0H,0H,0H,0H,0H,0H,0H,0H,0H,0H,0H,0H,0H,0H	;................
 	DB	0H,0H,0H,0H,0H,0H,0H,0H,0H,0H,0H,0H,0H,0H,0H,0H	;................
 	DB	0H,0H,0H,0H,0H,0H,0H,0H,0H,0H,0H,0H,0H,0H,0H,0H	;................

@@ -104,7 +104,12 @@ LABELS = {
     0x26A7: 'BRKFLG',   # ^C-at-console break flag; polled to abort long ops
     0x26A3: 'INSMOD',   # typing mode flag, toggled by ^O, tested by INSCHR
     # console / string I/O
-    0x234E: 'GETKEY',   # read the next input keystroke
+    0x234E: 'GETKEY',   # type-ahead PRODUCER: poll keyboard -> ring (see block comment)
+    0x2322: 'GETBUF',   # type-ahead CONSUMER: next key from the ring (live if empty)
+    0x239C: 'VIDECHO',  # ^V handler: echo the next char(s) to the screen
+    0x25B5: 'KBHEAD',   # type-ahead ring write pointer (producer)
+    0x25B7: 'KBTAIL',   # type-ahead ring read pointer (consumer)
+    0x25B9: 'KBRING',   # type-ahead ring buffer (0 = empty slot, FFH = wrap sentinel)
     0x246C: 'COLADV',   # advance CURCOL for the char in A (tab-aware)
     0x2684: 'CURCOL',   # current screen column
     0x24FC: 'CONOUT',   # output one char in A (with 1B->'$', 7F->'~' xlate)
@@ -480,8 +485,19 @@ BLOCK_COMMENTS = {
     0x26A3: ("INSMOD -- typing mode flag, toggled by the ^O command.  INSCHR tests\n"
              "it to choose the insert vs. overwrite path when a printable key is\n"
              "typed."),
-    0x234E: ("GETKEY -- return the next input keystroke (handles the type-ahead /\n"
-             "repeat buffer).  KEYDISP reads it, then stores it in CURKEY."),
+    0x234E: ("GETKEY -- the PRODUCER side of the type-ahead system.  Polled all\n"
+             "over the editor (via POLLBRK and the redraw/disk loops) so keystrokes\n"
+             "are captured even during long operations: if KBDST reports a key it\n"
+             "is read (KBDIN, masked to 7 bits), passed through VIDECHO (^V echo),\n"
+             "and appended to the ring KBRING at the write pointer KBHEAD (0 marks\n"
+             "an empty slot; an FFH sentinel wraps the pointer back to KBRING).  A\n"
+             "full ring beeps ('!' + BEL) and forces a redraw.  GETBUF (2322) is\n"
+             "the CONSUMER: it returns the next char from the read pointer KBTAIL,\n"
+             "or reads one live when the ring is empty.  WAITKEY/POLLKEY pull the\n"
+             "actual command key through GETBUF; KEYDISP then stores it in CURKEY."),
+    0x239C: ("VIDECHO -- the ^V (16H) 'echo next char(s) to video' handler in the\n"
+             "key stream: on ^V, read the following char and echo it (OUTCHR), plus\n"
+             "one more if it is ESC (so an escape pair echoes).  Returns 0 = eaten."),
     0x246C: ("COLADV -- update CURCOL for the output character in A: CR/LF are\n"
              "ignored, a tab (09H) rounds the column up to the next 8-col stop."),
     0x230E: ("PUTSTR -- print the NUL-terminated string pointed to by DE, one char\n"

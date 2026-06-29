@@ -80,6 +80,8 @@ Named so far (all in `wm_map.py`, verified by access-site analysis):
 - **FCBs**: `OUTFCB` (new version) `BAKFCB` (`WMBACKUP$$$`) `AUXFCB` (help / ^R/^W)
 - **BIOS/console**: `BIOSC` (WBOOT-vector dispatch) `KBDIN` `KBDST` `CONO`
   `OUTCH0` `OUTCHR` `PUTCC` `TRKPOS` `LASTCH` `POLLBRK` `CKBRK`
+- **Type-ahead keyboard ring**: producer `GETKEY` / consumer `GETBUF` over the
+  ring `KBRING` (`KBHEAD`/`KBTAIL`); `VIDECHO` is the `^V` echo-to-video handler
 - **Terminal / cursor addressing**: `OUTCH` `CLRHOM` `SETXY` `HOME` `CLS`
   `EREOL` `PADDLY` `GOROW` `GOSAV`
 - **Display**: `PUTCUR` (move cursor = slide the gap) and `REFRESH` (repaint
