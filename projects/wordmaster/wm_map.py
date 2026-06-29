@@ -546,6 +546,10 @@ LABELS = {
     0x06E5: 'QXLOOP',   # QX macro replay loop: run the Q-buffer through CMDISP once
     0x06F8: 'QXNEXT',   # restore the count and repeat the QX macro CMDCNT times
     0x070E: 'QXERR',    # ' QX?' macro error
+    0x04DE: 'CMDPRMT',  # CMDLP: prompt '*' and read a command line
+    0x054E: 'CMDSCAN',  # CMDISP: parse one command (clear count, skip spaces, read letter)
+    0x0627: 'CMDDONE',  # CMDISP: command finished -> restore and return
+    0x0636: 'CMDNEXT',  # CMDISP: after a command, re-init and continue to the next
 }
 
 # Per-label one-line descriptions for the .ASM, harvested from the inline
@@ -597,16 +601,13 @@ LOCAL_DESCS = {
     0x040E: "source not found: set NEWFIL, print 'NEW FILE'",
     0x0421: "delete any stale output, then read the file in (FILLBUF)",
     0x0453: "point at the next file and re-init the buffer",
-    0x04DE: "print the '*' prompt and read a command line",
     0x04F6: "dispatch a single-letter edit command (H/Q/O/E)",
     0x0519: "run the command line through CMDISP",
     0x051D: "report ' ???' for an unrecognized command",
     0x0527: "re-echo the command line and loop",
-    0x054E: "start a command: clear the count, skip spaces",
     0x0588: "read the command letter and dispatch it",
     0x05CA: "'/' prefix: set the exit-if-not-found OPTFLG",
     0x05DD: "dispatch the F/N/R/S and remaining commands",
-    0x0627: "command done: restore and return",
     0x062C: "^D: trap to the debugger via RST 7 (if DBGFLG)",
     0x0691: "run the looped command group once",
     0x069E: "decrement the loop count; stop at 0",

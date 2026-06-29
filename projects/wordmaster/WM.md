@@ -364,7 +364,99 @@ direction — the rendering layer and the virtual buffer working as one.
 
 ---
 
-## 6. The Q-buffer: blocks, repeats, and macros
+## 6. The command-mode dispatcher
+
+WordMaster has two faces.  Full-screen **video mode** (entered with `V`, handled
+by `VIDEO`) is the WordStar-style editor of section 5.  Underneath it is the
+older **command mode** — a terse line-editor command language, in the spirit of
+DEC's TECO or CP/M's `ED`, that the macro and start-up machinery are built on.
+The dispatcher has two levels.
+
+### The outer loop (`CMDLP`)
+
+```asm
+CMDLP:
+	LHLD	SAVSP          ; reset the stack -- any ABORT lands right here
+	SPHL
+	LXI	H,CMDLP        ; ...and re-arm CMDLP as our own return address
+	PUSH	H
+	CALL	CKBRK          ; consume a pending ^C, flush type-ahead
+	CALL	CMDINI         ; reset the paging window for a full-file scan
+	...
+	CALL	VIDEO          ; (first time only) drop straight into video mode
+CMDPRMT:
+	MVI	A,'*'
+	CALL	CONOUT         ; prompt
+	CALL	RDLINE         ; read & edit one command line
+	...
+	CALL	CMDISP         ; interpret it
+```
+
+`CMDLP` re-pushes itself as the return address and reloads the stack from
+`SAVSP` on every pass, so any error (`ERRMSG` / `ABORT`) simply unwinds back to
+the prompt without special handling.  A handful of one-letter file commands
+(`H` end-and-restart, `E` end, `O` original, `Q` quit) are recognised here,
+before `CMDISP`, because they restart or end the whole edit.
+
+### Parsing and dispatch (`CMDISP`)
+
+```asm
+CMDISP:
+	PUSH	B
+	PUSH	D
+	PUSH	H
+	SHLD	CMDPTR
+	CALL	CMDINI
+	LXI	H,CMDNEXT
+	PUSH	H              ; loop back here after each command
+CMDSCAN:
+	LHLD	CMDPTR
+	CALL	CLRCNT         ; default count = 1, direction = forward
+	CALL	SKIPWS         ; skip spaces
+	...
+	CALL	CGETU          ; read the command letter, fold to upper case
+	...
+	CPI	'>'
+	JZ	CMDDONE          ; '>' ends a <...> loop
+	CPI	';'
+	JZ	SKIPEOL        ; ';' = comment to end of line
+```
+
+Each command is parsed the same way:
+
+1. **Count / direction.** Before most letters, `CNUM` reads an optional
+   `[+/-][digits | '#']` prefix into `CMDCNT` (the repeat / range count, `1` by
+   default, `'#'` = 65535 ≈ "to end of file") and `DIRFLG` (`-` = backward).
+   `NOBACK` rejects backward where it makes no sense.
+2. **Option.** A leading `/` sets `OPTFLG`, which makes a failed `F`/`N`/`S`/`R`
+   abort the enclosing `<...>` loop or `QX` rather than erroring.
+3. **The letter.** `CGETU` reads it (upper-cased) and a `CPI`/`JZ` ladder
+   (`0556`..`0624`) jumps to the handler.  Unknown letters fall through to
+   `' ???'` and the line is re-echoed.
+
+| Group | Commands |
+|-------|----------|
+| Move | `C` chars · `L` lines · `P` pages · `@` line+type · `B` top/bottom of file |
+| Delete | `D` chars · `K` lines |
+| Display | `T` type lines · `Z` sleep |
+| Insert | `I` insert text · `A` append |
+| Search | `F` find · `N` find (whole file) · `S` substitute · `R` replace |
+| Repeat | `<...>` loop · `M` macro · `Q…` Q-buffer (section 7) |
+| File | `Y` read file in · `W` write lines out · `N!` put a char code |
+| Mode/exit | `V` video · `;` comment · `^Q` help · `H`/`E`/`O`/`Q` end/quit · `^C` interrupt |
+
+### One interpreter, reused everywhere
+
+The same `CMDISP` drives more than the prompt.  An `n<...>` **loop**
+(`CMDLOOP`) re-runs the bracketed commands `n` times; an `nM...@` **macro** is
+the same idea inline; and `QX` (section 7) feeds the Q-buffer's contents back
+through `CMDISP`.  Because they all share one interpreter, a macro or loop can
+use the full command set — and even nest — which is what makes command mode a
+small but real programming language for editing.
+
+---
+
+## 7. The Q-buffer: blocks, repeats, and macros
 
 The **Q-buffer** is WordMaster's one general-purpose register — clipboard,
 repeat-text store, *and* macro recorder — implemented as a **second gap buffer**
@@ -453,7 +545,7 @@ times.
 
 ---
 
-## 7. Putting it together — typing a character
+## 8. Putting it together — typing a character
 
 A single keystroke exercises all four subsystems:
 

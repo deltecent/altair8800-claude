@@ -570,15 +570,16 @@ CMDLP:
 	LXI	H,LPONCE
 	MOV	A,M
 	ORA	A
-	JNZ	L04DE
+	JNZ	CMDPRMT
 	DCR	M
 	LXI	H,L286C
 	MVI	M,0H
 	SHLD	L274D
 	CALL	VIDEO
 	CALL	CMDINI
-;print the '*' prompt and read a command line
-L04DE:
+
+;CMDLP: prompt '*' and read a command line
+CMDPRMT:
 	MVI	A,'*'
 	CALL	CONOUT
 	CALL	RDLINE
@@ -654,10 +655,11 @@ CMDISP:
 	PUSH	H
 	SHLD	CMDPTR
 	CALL	CMDINI
-	LXI	H,L0636
+	LXI	H,CMDNEXT
 	PUSH	H
-;start a command: clear the count, skip spaces
-L054E:
+
+;CMDISP: parse one command (clear count, skip spaces, read letter)
+CMDSCAN:
 	LHLD	CMDPTR
 	CALL	CLRCNT
 	CALL	SKIPWS
@@ -667,9 +669,9 @@ L054E:
 	SHLD	CMDPTR
 	POP	H
 	ORA	A
-	JZ	L0627
+	JZ	CMDDONE
 	CPI	'>'
-	JZ	L0627
+	JZ	CMDDONE
 	CPI	';'
 	JZ	SKIPEOL
 	CPI	11H
@@ -733,7 +735,7 @@ L05DD:
 	CPI	'Q'
 	JZ	QBUFOP
 	CALL	OPTSET
-	JNZ	L0627
+	JNZ	CMDDONE
 	CPI	'A'
 	JZ	APPEND
 	CPI	'I'
@@ -750,8 +752,9 @@ L05DD:
 	JZ	WRITEF
 	CPI	'Y'
 	JZ	YANKF
-;command done: restore and return
-L0627:
+
+;CMDISP: command finished -> restore and return
+CMDDONE:
 	POP	H
 	ORA	A
 	JMP	POPRET
@@ -759,15 +762,17 @@ L0627:
 L062C:
 	LDA	DBGFLG
 	ORA	A
-	JZ	L0627
+	JZ	CMDDONE
 	JMP	38H
-L0636:
+
+;CMDISP: after a command, re-init and continue to the next
+CMDNEXT:
 	DCX	SP
 	DCX	SP
 	CALL	CMDINI
 	CALL	CNTTST
 	JNZ	L0588
-	JMP	L054E
+	JMP	CMDSCAN
 
 ;fetch next command-line char, advance CMDPTR (Z at end)
 CGETC:
