@@ -146,6 +146,7 @@ class Disassembler:
         self.line_comments = line_comments      # addr -> str (end-of-line)
         self.block_comments = block_comments    # addr -> str (block, before)
         self.label_descs = dict(label_descs or {})  # addr -> one-line description
+        self.local_descs = {}                   # internal Lxxxx addr -> block note
         self.force_numeric = set(force_numeric) # instr-addr -> keep operand numeric
         self.char_equs = dict(char_equs or {})  # byte value -> control-char EQU name
         self.used_char_equs = set()             # char EQU values actually emitted
@@ -342,6 +343,9 @@ class Disassembler:
             # LABELS inline comment in wm_map.py (full write-ups use BLOCK_COMMENTS)
             body.append('')
             body.append(f';{self.label_descs[a]}')
+        elif lab and a in self.local_descs:
+            # one-line note on what the block after an internal (Lxxxx) label does
+            body.append(f';{self.local_descs[a]}')
         if lab:
             body.append(f'{lab}:')
             self.placed_labels.add(a)
@@ -427,6 +431,7 @@ def main():
                      wm_map.LINE_COMMENTS, wm_map.BLOCK_COMMENTS,
                      wm_map.FORCE_NUMERIC, getattr(wm_map, 'CHAR_EQUS', {}),
                      getattr(wm_map, 'LABEL_DESCS', {}))
+    d.local_descs = getattr(wm_map, 'LOCAL_DESCS', {})
     d.scan()
     src = d.emit()
     with open(OUT, 'w') as f:

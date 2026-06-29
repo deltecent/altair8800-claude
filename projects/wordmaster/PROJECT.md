@@ -45,6 +45,8 @@ seeds / labels / region overrides, and `disasm.py` emits the `.ASM`.
   `#` comments on the `LABELS` entries via `wm_map.LABEL_DESCS` — single source
   of truth), and the important routines additionally carry multi-line
   `BLOCK_COMMENTS` write-ups (the one-liner is suppressed when a block exists).
+- Every internal (local `Lxxxx`) label also gets a one-line note on what its
+  block does, from `wm_map.LOCAL_DESCS` (all 356 covered).
 - `disasm.py` renders `MVI A,d8` / `CPI d8` console-character immediates as named
   control-char EQUs (`CR` `LF` `ESC` `TAB` `BS` `BEL` `EOF`(^Z) `DEL`, from
   `wm_map.CHAR_EQUS`) or `'c'` literals; counts/masks and the four entries in
@@ -149,10 +151,11 @@ block comment in `wm_map.py`.
 
 Every subroutine (every CALL target) is now named and carries at least a
 one-line description; the important ones also have multi-line block comments.
-What remains as `Lxxxx` is intentional and by choice: the ~356 purely-local
+What remains as `Lxxxx` is intentional and by choice: the 356 purely-local
 jump targets (loop tops / branch joins) inside already-named, already-commented
 routines — these keep `L<addr>` so the address stays visible for cross-
-referencing the binary.  A few data cells also stay `Lxxxx`: the vestigial
+referencing the binary, but each now carries a one-line note (`LOCAL_DESCS`)
+on what its block does.  A few data cells also stay `Lxxxx`: the vestigial
 flags `269D`/`26A4`/`26A6` (always 0 — noted at `L269D`), `272C` (write-only
 constant), `26CD` (an FCB-adjacent record base, role unconfirmed), and the
 register-snapshot temporaries in MEASURE.
