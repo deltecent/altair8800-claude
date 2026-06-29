@@ -10,17 +10,73 @@ The disassembly is generated, not hand-written: a control-flow trace
 (`trace.py`) separates code from data, an annotation map (`wm_map.py`) supplies
 seeds / labels / region overrides, and `disasm.py` emits the `.ASM`.
 
+## Methodology — from `WM.COM` to commented source
+
+The disassembly was produced by a *reproducible pipeline*, not by hand-editing a
+listing.  Nothing in the human-readable output (labels, comments, EQU names) is
+allowed to change a single emitted byte — the byte-exact reassembly is the proof
+that the code/data split and every operand is correct.  The steps:
+
+1. **Ground truth.**  `WM.COM` (10496 bytes, `ORG 0100H`) is the only input.
+   Every other artifact is derived from it and must reassemble back to it.
+
+2. **Code/data separation (`trace.py`).**  A recursive-descent control-flow
+   trace starts at the program entry and walks every `CALL` / `JMP` /
+   conditional branch, marking reached bytes as *code*.  What is never reached
+   is *data* (strings, tables, the work area, the text buffer).  This alone
+   reaches ~82.9%; the trace cannot follow computed jumps or pointer tables, so
+   the rest is supplied by the map.
+
+3. **Annotation map (`wm_map.py`)** — the hand-maintained knowledge, kept
+   separate from the engine so the engine stays generic:
+   - `SEEDS` — extra code entry points the trace can't discover (dispatch
+     targets reached through pointer tables / computed jumps).
+   - `REGIONS` — explicit code/data overrides where the trace guesses wrong.
+   - `PTR_TABLES` — address tables to emit as `DW` and to seed as code targets.
+   - `INLINE_CALLS` — `CALL`s that consume an inline argument byte after the
+     call (e.g. `BDOSFN`/`BDOSC` read a BDOS function number), so the byte is
+     emitted as `DB <fn>` instead of being mis-decoded as the next instruction.
+   - `LABELS` / `LABEL_DESCS` / `LOCAL_DESCS` — names and one-line descriptions.
+   - `BLOCK_COMMENTS` / `LINE_COMMENTS` — multi-line write-ups and inline notes.
+   - `CHAR_EQUS` / `FORCE_NUMERIC` — render console immediates as named control
+     chars (`CR`/`LF`/`ESC`/…) or `'c'` literals, except where they're counts.
+
+4. **Emit (`disasm.py`).**  An 8080 disassembler walks the image using the trace
+   + map: code regions become mnemonics with absolute addressing, data regions
+   become `DB`/`DW` lines (with an ASCII gutter), referenced addresses become
+   labels, and the harvested descriptions/comments are attached above each
+   label.  Output is `WMT.ASM`.
+
+5. **Verify (`build.py`).**  Reassemble under CP/M `ASM` + `LOAD` and diff
+   against `WM.COM`.  Byte-exact is the invariant: any wrong code/data boundary,
+   operand, or `DB` value changes a byte and fails the build.  This is what lets
+   the map be edited freely and trusted.
+
+6. **Recover meaning (the iterative part).**  Names and comments come from
+   *access-site analysis* — for each address, find every instruction that reads
+   or writes it and infer the role from how it's used — cross-referenced against
+   external evidence: `WM.HLP` (the authoritative command/keymap), the
+   *Word-Master Manual*, and the per-terminal overlay sources in `overlays/`
+   (which share labels with the main image).  Each newly understood routine adds
+   a `LABELS`/`*_DESCS`/`BLOCK_COMMENTS` entry, the pipeline is re-run, and the
+   byte-exact check confirms nothing was disturbed.  Iterating this loop is how
+   the raw bytes became the fully-labelled, fully-commented source; the current
+   coverage (every CALL target named and described) is summarized under
+   **Annotation status** below.
+
 ## Source files
 
 | File | Purpose |
 |------|---------|
 | `WM.COM` | the original binary being disassembled (ground truth) |
 | `WM.HLP` | WordMaster help file (shipped data); the authoritative video/command keymap used to verify the command annotations |
-| `disasm.py` | 8080 disassembler/annotator — emits `WM.ASM` |
+| `disasm.py` | 8080 disassembler/annotator — emits `WMT.ASM` (LF working copy) |
 | `trace.py` | recursive-descent control-flow trace (code vs data) |
 | `wm_map.py` | annotation map: SEEDS, PTR_TABLES, INLINE_CALLS, LABELS, … |
-| `build.py` | reassembles `WM.ASM` under CP/M and diffs against `WM.COM` |
-| `WM.ASM` | generated disassembly (run `disasm.py` to regenerate) |
+| `build.py` | writes canonical `WM.ASM`/`WM.PRN`, reassembles under CP/M, diffs against `WM.COM` |
+| `WMT.ASM` | working disassembly source (LF, gitignored); `disasm.py` output |
+| `WM.ASM` | canonical disassembly (CRLF, committed); `build.py` output — kept in sync with `WM.PRN` |
+| `WM.PRN` | CP/M `ASM` listing of `WM.ASM` (committed); `build.py` `W`'s it back from the disk |
 | `WM.md` | design notes: virtual-buffer, buffer manipulation, disk I/O, rendering |
 | `WM.pdf` | rendered PDF of `WM.md` (regenerated on each change) |
 | `overlays/` | MicroPro per-terminal screen-driver sources (`*.ASM`, `ORG 180H`) + `ReadMe.txt` |
@@ -34,13 +90,17 @@ seeds / labels / region overrides, and `disasm.py` emits the `.ASM`.
 ## Build steps
 
 ```text
-../../simdrive/run disasm.py     # regenerate WM.ASM from the trace + map
-../../simdrive/run build.py      # reassemble under CP/M, verify byte-exact
+../../simdrive/run disasm.py     # regenerate WMT.ASM (LF working copy) from trace + map
+../../simdrive/run build.py      # write CRLF WM.ASM + WM.PRN, reassemble, verify byte-exact
 ```
 
-`build.py` assembles under the name `WMT` (so `WM.COM` is never touched),
-`W`'s the result back as `WMT.COM`, and diffs. Success prints
-`BYTE-EXACT MATCH ✓`.
+`disasm.py` writes `WMT.ASM` (LF, gitignored).  `build.py` reads it, writes the
+canonical CRLF `WM.ASM` to the host, `R`'s it onto the disk, assembles `ASM WM`
++ `LOAD WM`, and `W`'s the listing back as `WM.PRN`.  The built binary is
+renamed to `WMT.COM` on the disk before being `W`'d back (so the ground-truth
+host `WM.COM` is never touched) and diffed; success prints `BYTE-EXACT MATCH ✓`.
+`WM.ASM` and `WM.PRN` are produced in the same run from the same source, so they
+are always committed together and in sync.
 
 ## Readability
 
