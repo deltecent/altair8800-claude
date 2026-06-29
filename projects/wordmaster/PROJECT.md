@@ -147,13 +147,15 @@ The virtual-buffer model (window of the file in RAM, spilled to / re-read from
 `OUTFCB`, filled from the source/backup files) is written up in the `PAGEOUT`
 block comment in `wm_map.py`.
 
-Every subsystem and every routine with multiple callers is now named or
-documented.  What remains as `Lxxxx` is intentional: local jump targets inside
-already-named routines; the vestigial flags `269D`/`26A4`/`26A6` (always 0 —
-noted at `L269D`); `272C` (write-only constant); `26CD` (an FCB-adjacent record
-base, role unconfirmed); and three subtle internal helpers left unnamed rather
-than mislabeled — `L1358` (a CURLOK nudge during cursor moves), `L1DE3` (a
-disk record-number calc) and the register-snapshot temporaries in MEASURE.
+Every subroutine (every CALL target) is now named and carries at least a
+one-line description; the important ones also have multi-line block comments.
+What remains as `Lxxxx` is intentional and by choice: the ~356 purely-local
+jump targets (loop tops / branch joins) inside already-named, already-commented
+routines — these keep `L<addr>` so the address stays visible for cross-
+referencing the binary.  A few data cells also stay `Lxxxx`: the vestigial
+flags `269D`/`26A4`/`26A6` (always 0 — noted at `L269D`), `272C` (write-only
+constant), `26CD` (an FCB-adjacent record base, role unconfirmed), and the
+register-snapshot temporaries in MEASURE.
 
 ## Ready prompt
 
