@@ -2525,7 +2525,7 @@ L1425:
 	RET
 KEYC:
 	XRA	A
-	STA	L26A7
+	STA	BRKFLG
 	CALL	L1875
 	LHLD	L2685
 	XCHG
@@ -4809,7 +4809,7 @@ L23B4:
 	CALL	L23C7
 	CPI	3H
 	RNZ
-	STA	L26A7
+	STA	BRKFLG
 	RET
 L23C0:
 	MVI	A,3H
@@ -4845,7 +4845,7 @@ L23EB:
 L23FA:
 	CALL	GETKEY
 	PUSH	H
-	LXI	H,L26A7
+	LXI	H,BRKFLG
 	MOV	A,M
 	MVI	M,0H
 	ORA	A
@@ -5281,7 +5281,11 @@ L26A5:
 	DB	0H	;.
 L26A6:
 	DB	11H	;.
-L26A7:
+
+;BRKFLG -- set to 03H when a ^C is seen at the console (23C0 polls the
+;BIOS for it).  GETKEY reads-and-clears it and aborts the current
+;operation (flushing the input buffer); the ^C edit command clears it.
+BRKFLG:
 	DB	8H	;.
 L26A8:
 	DB	30H,1AH	;0.

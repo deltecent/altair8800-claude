@@ -75,6 +75,7 @@ LABELS = {
     0x2690: 'GOALCOL',  # target/stop column (F0H = end of line)
     0x269E: 'DSPADJ',   # deferred display-fixup flag; triggers the scroll fix
     0x2699: 'REDRAW',   # full-redraw-needed flag (set by ^O; tested atop refresh)
+    0x26A7: 'BRKFLG',   # ^C-at-console break flag; polled to abort long ops
     0x26A3: 'INSMOD',   # typing mode flag, toggled by ^O, tested by INSCHR
     # console / string I/O
     0x234E: 'GETKEY',   # read the next input keystroke
@@ -151,6 +152,9 @@ BLOCK_COMMENTS = {
     0x01B9: ("SCRNHT -- configured screen height in rows (patched at install).\n"
              "TXTROWS is derived as SCRNHT-2.  Followed by SCRNWID (width) and\n"
              "CLREOL (the clear-to-end-of-line escape sequence, ESC [ K, FFH-term)."),
+    0x26A7: ("BRKFLG -- set to 03H when a ^C is seen at the console (23C0 polls the\n"
+             "BIOS for it).  GETKEY reads-and-clears it and aborts the current\n"
+             "operation (flushing the input buffer); the ^C edit command clears it."),
     0x2699: ("REDRAW -- nonzero means the whole screen needs repainting.  ^O sets\n"
              "it (FFH) since toggling INSMOD changes the status line; the refresh\n"
              "path tests it and falls through to the full redraw when set."),
