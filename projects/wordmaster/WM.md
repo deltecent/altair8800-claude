@@ -332,6 +332,47 @@ number in the FCB (`FCB+22/23`) and re-derives the CP/M extent and current
 record from it on every access, so files can be **seeked freely** — essential
 for `REWIND`.
 
+### How it seeks: random access from sequential CP/M
+
+It is tempting to picture a disk file as a roll of paper tape you can only add
+to the end of — which would make "scroll backward" or "shrink the output"
+impossible.  That picture is wrong, and seeing why is the key to the whole
+design.
+
+A CP/M file is really a **numbered row of 128-byte records** (record 0, 1, 2,
+...), like a long row of pigeonholes.  Which record the next read or write
+touches is decided by a small **position kept in the FCB** — a control block
+that lives in *RAM*, not on disk.  Change that position and the next read or
+write simply lands on a different record.  From that, two things that sound
+impossible become ordinary:
+
+* **"Rewinding" the original is not an operation at all.**  WordMaster just sets
+  the source's position back to an earlier record and reads it again.  The file
+  on disk does not change — re-reading a record you have already read is free and
+  leaves it exactly as it was.  (That is why the original can safely become the
+  `.BAK` later: nothing ever wrote to it.)
+
+* **"Shrinking" the output is not a delete or a truncate.**  There is no
+  shredder.  WordMaster simply lowers `OUTREC` — its *own* note of how far the
+  real output reaches — and the next time it scrolls forward it **writes new
+  bytes over those same records**.  The records are scratch space, reused in
+  place.  The file's true length is not decided until `SAVCLO` finally **closes**
+  it: CP/M then records in the directory how many records were written, and
+  because the output is a brand-new file there are never stale leftovers past the
+  end.  (The last record is padded with `^Z`, the text end-marker, so the exact
+  byte count inside that final 128-byte record does not matter.)
+
+The neat part is that WordMaster builds this go-anywhere access out of the most
+basic operations CP/M offered — **open, close, read-the-next-record,
+write-the-next-record** — and nothing fancier.  It never uses CP/M's
+random-record calls; those came later, which is why WordMaster runs even on the
+earliest CP/M.  "Jump to record N" becomes: make sure the 16 KB drawer (the
+*extent*) that holds N is the one currently open — closing the old drawer and
+opening the right one if not — then set the position within it.  That bookkeeping
+is exactly what `SETREC` does, and it is what lets `REWIND` re-read the output,
+`RDIN` re-read the source, and the window slide either way across a file far
+bigger than RAM.
+
 ### `SETREC` — position an FCB
 
 ```asm
