@@ -357,7 +357,23 @@ L0326:
 	JC	L0345
 	CALL	FATAL
 	DB	'NOT ENOUGH MEM',0H
-;derive the memory-scaled paging constants
+
+;Derive the memory-scaled virtual-buffer paging constants from H, the
+;high byte of BUFEND -- i.e. the size of the text buffer in 256-byte
+;pages.  (ORA A then three RARs make A = H>>3, roughly the buffer size
+;in 2K units.)
+;  PGSCALE = ((H>>3) + 2) AND 3CH -- a batch count, forced to a
+;    multiple of 4 and capped at 60 (3CH); PGSCAL2 = PGSCALE*2.  Both
+;    feed SPILL's write-behind record arithmetic.
+;  PGMARGN = max(PGSCALE, 8) -- the paging low-water margin in pages;
+;    PGNEED reads it as PGMARGN*256 bytes via the word at L272F.
+;  BUFLO   = 1024, a fixed free-space reserve.
+;A buffer of at least 64H (100) pages -- about 25K -- counts as
+;'large': then BUFHI = 2048 and IOBATCH = 16 records per read-ahead /
+;write-behind batch; a smaller buffer gets BUFHI = 1024 and IOBATCH =
+;8.  (L272C is also set to 8 here, but nothing ever reads it.)
+;Bigger machines thus page in larger gulps and keep a deeper margin,
+;so a given edit triggers fewer, larger disk transfers.
 L0345:
 	MOV	A,H
 	ORA	A
