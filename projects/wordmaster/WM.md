@@ -227,19 +227,21 @@ overwritten in place:
   reads the last records *back out* of it (`REWIND` -> `RDPREV`, decrementing
   `OUTREC`/`TXTBEG`).  So `OUTFCB` is both the output file and the re-readable
   left scratch.
-* **Right half = source + `WMBACKUP$$$`.**  When you scroll backward the bottom
-  of the window must be pushed out, but it can't go back to the read-only
-  source, so `PAGEIN` splits the case (`RECBASE` versus the marks):
-    * a sector that still matches the original is simply *un-read* — decrement
-      `SRCREC`; the bytes are still in the source and will be re-read later, so
-      **unedited tail needs no scratch copy at all**;
-    * a sector that has diverged from the source (it was edited) is **written to
-      `WMBACKUP$$$`** (`WRRECP`, decrement `BAKREC`).  Scrolling forward again
-      reads it back from there instead of the source — that is what
-      `BAKRDY`/`BAKREC` select inside `RDIN`.
+* **Right half = source + `WMBACKUP$$$`, kept as two *contiguous* runs.**  The
+  text just right of the window lives in `WMBACKUP$$$`; the far tail still lives
+  in the original.  When you scroll backward, `PAGEIN` pushes each sector off the
+  bottom and routes it with one balance number, `RECBASE`, against two marks —
+  there is **no per-sector "was it edited" test**:
+    * if the original can still supply that position *in place*, just *un-read*
+      it — decrement `SRCREC`, nothing is copied (the still-aligned tail);
+    * otherwise it belongs to the `WMBACKUP$$$` run — either it is **already**
+      there (step `BAKREC`) or it is **written** there now (`WRRECP`, extend
+      `BAKREC`).  Scrolling forward reads it back, `WMBACKUP$$$` before the
+      source, which is what `BAKRDY`/`BAKREC` select inside `RDIN`.
 
-So `WMBACKUP$$$` exists precisely to hold *edited* text that has scrolled off the
-bottom; pristine text is always recovered from the original.
+So `WMBACKUP$$$` holds the *contiguous* stretch of the right side that the
+original can no longer hand back in place — edited bytes **and** any unedited
+bytes carried along with them — not a scatter of changed sectors.
 
 **Concretely**, type a word in the middle of a 100 KB file: the gap absorbs it
 in RAM; if the gap is full a few KB of *neighbouring* text spill to `OUTFCB`
@@ -258,10 +260,11 @@ With text scattered across `OUTFCB`, the original, and `WMBACKUP$$$`, how does
 WordMaster know where any given record lives?  It never searches — it tracks it
 with a few counters kept in lockstep with the cursor:
 
-* **By construction**, `WMBACKUP$$$` only ever receives records that `PAGEIN`
-  pushes there — *edited* text displaced off the right of the window.  Pristine
-  text is never copied anywhere; it stays in the original.  So the file's
-  contents are known without ever inspecting it.
+* **By construction it is one contiguous run.**  `WMBACKUP$$$` holds the stretch
+  of the right side the original can no longer supply *in place* (an insert or
+  delete upstream has shifted it out of step) — edited bytes and the unedited
+  bytes between them alike.  It is never a sparse set of "changed sectors", so
+  its contents are known without inspecting it.
 * **Two ready-flags** say whether each right-side file still has data: `BAKRDY`
   for `WMBACKUP$$$` and the source-ready flag (`005B`) for the original.  `RDIN`
   reads them in a fixed order — backup first, original second — so freshly
@@ -271,12 +274,14 @@ with a few counters kept in lockstep with the cursor:
   every gap move, turning the live buffer pointers into document record numbers
   (`PTRREC` / `RECBASE`).
 
-So when `PAGEIN` pushes a sector out it computes that sector's document record
-and compares it to the marks: still aligned with `SRCREC` means pristine (just
-rewind the original's read pointer), otherwise it has diverged and is written to
-`WMBACKUP$$$`.  The read path runs the same comparison in reverse.  The marks
-*are* the index — reading the wrong file is impossible because they move with the
-cursor on every edit.
+So when `PAGEIN` pushes a sector out it computes one balance number —
+`RECBASE` = (source record) − (backup record), biased to stay positive — and
+runs it past the two marks.  That sorts every sector into three *contiguous*
+zones: still source-aligned (rewind the original, no copy), already in
+`WMBACKUP$$$` (just step `BAKREC`), or new to it (write it).  Because the
+coordinate is monotonic the zones cannot interleave — which is exactly why the
+run is contiguous.  The read path runs the same comparison in reverse.  The
+marks *are* the index — there is no per-sector change flag and no search.
 
 ### Records vs. lines
 
