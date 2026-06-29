@@ -26,9 +26,15 @@ L0D80	EQU	0D80H
 L0FD4	EQU	0FD4H
 KEYDISP	EQU	119FH
 
+
+;START -- the CP/M entry point.  Two jumps select how WordMaster will
+;exit when editing ends: the normal entry (0100 -> RUN) returns to
+;CP/M via a warm boot, while the alternate entry (0103 -> RUNDBG, used
+;by debug/monitor loaders) sets DBGFLG and returns via RST 7.  Both
+;point the stack at L29B6 and fall into INIT to set up and run.
 START:
-	JMP	L0269
-	JMP	L0260
+	JMP	RUN
+	JMP	RUNDBG
 BANNER:
 	DB	' COPYRIGHT (C) 1978  MICROPRO INTERNATIONAL CORPORATION      '
 	DB	0DH,0AH,0H,0DH
@@ -177,21 +183,21 @@ L0258:
 	JNZ	L0258
 	POP	PSW
 	JMP	L0250
-L0260:
+RUNDBG:
 	LXI	SP,L29B6
 	MVI	A,0FFH
 	CALL	INIT
 	RST	7
-L0269:
+RUN:
 	LXI	SP,L29B6
 	XRA	A
 	CALL	INIT
 	CALL	BDOSC
 	DB	0H	;.
 
-;INIT -- program initialisation, entered from START: 0100 -> 0269 is
-;the normal entry; 0103 -> 0260 is the debug entry (sets DBGFLG so the
-;command-mode ^D traps to RST 7).  Steps: save the stack (SAVSP) for
+;INIT -- program initialisation, entered via RUN (normal) or RUNDBG
+;(debug entry, which sets DBGFLG so the command-mode ^D traps to RST
+;7).  Steps: save the stack (SAVSP) for
 ;ABORT; print the sign-on BANNER; sanity-check the CP/M version via the
 ;BIOS area; set the screen-config gate L2749 and run SCRINIT; point all
 ;the buffer pointers at BUFBASE (BUFBEG, empty QBEG/QEND, TXTBAS and

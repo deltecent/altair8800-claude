@@ -313,6 +313,8 @@ LABELS = {
     0x0482: 'EDORIG',   # 'O': abandon changes, return to the original file
     0x04B3: 'EDQUIT',   # 'Q': quit -- abandon the edit (after ASKABRT)
     # --- startup / main loop (see INIT block comment) ----------------------
+    0x0269: 'RUN',      # normal entry (from 0100): DBGFLG=0, run, exit to CP/M
+    0x0260: 'RUNDBG',   # debug entry (from 0103): DBGFLG=FF, run, exit via RST 7
     0x0274: 'INIT',     # program initialisation; falls into the main loop
     0x04B9: 'CMDLP',    # top-level command loop: read a line (RDLINE) -> CMDISP
     0x2230: 'RDLINE',   # read & edit one command line from the console
@@ -717,9 +719,14 @@ BLOCK_COMMENTS = {
              "buffer address; the L/move-line commands hand it to PUTCUR."),
 
     # === Startup / main loop ================================================
-    0x0274: ("INIT -- program initialisation, entered from START: 0100 -> 0269 is\n"
-             "the normal entry; 0103 -> 0260 is the debug entry (sets DBGFLG so the\n"
-             "command-mode ^D traps to RST 7).  Steps: save the stack (SAVSP) for\n"
+    0x0100: ("START -- the CP/M entry point.  Two jumps select how WordMaster will\n"
+             "exit when editing ends: the normal entry (0100 -> RUN) returns to\n"
+             "CP/M via a warm boot, while the alternate entry (0103 -> RUNDBG, used\n"
+             "by debug/monitor loaders) sets DBGFLG and returns via RST 7.  Both\n"
+             "point the stack at L29B6 and fall into INIT to set up and run."),
+    0x0274: ("INIT -- program initialisation, entered via RUN (normal) or RUNDBG\n"
+             "(debug entry, which sets DBGFLG so the command-mode ^D traps to RST\n"
+             "7).  Steps: save the stack (SAVSP) for\n"
              "ABORT; print the sign-on BANNER; sanity-check the CP/M version via the\n"
              "BIOS area; set the screen-config gate L2749 and run SCRINIT; point all\n"
              "the buffer pointers at BUFBASE (BUFBEG, empty QBEG/QEND, TXTBAS and\n"
