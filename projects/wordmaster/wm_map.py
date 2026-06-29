@@ -533,6 +533,16 @@ LABELS = {
     0x2165: 'SETRECW',  # SETREC in write / create mode (A=FF)
     0x2497: 'STEP2',    # STEPPOS, then continue measuring a column
     0x24F0: 'CONOUTC',  # CONOUT unless A is a bare cursor-control char
+    # --- internal labels promoted to names (referenced by WM.md) -----------
+    0x0345: 'PGCONST',  # derive the memory-scaled paging constants (see block comment)
+    0x0C6B: 'MKGAPL',   # MKGAP retry loop: relocate text / page out to free the gap
+    0x0F0D: 'PUTCRT',   # PUTCUR: target after the gap -> slide the gap right
+    0x1E05: 'GAPRT',    # slide the gap toward higher addresses (cursor right)
+    0x1E28: 'GAPLF',    # slide the gap toward lower addresses (cursor left)
+    0x1E4C: 'MOVGAP',   # move the gap to address DE (PUTHOLE body, no register save)
+    0x21A0: 'SETRCR',   # SETREC: extent already open -> set CR and DMA
+    0x2745: 'WRLIM',    # PAGEOUT write limit (don't spill text above this point)
+    0x2747: 'RDLIM',    # PAGEIN read limit (partner of WRLIM)
 }
 
 # Per-label one-line descriptions for the .ASM, harvested from the inline
@@ -574,7 +584,6 @@ LOCAL_DESCS = {
     0x02F2: "reset the gap pointers to TXTBAS (per-file re-init entry)",
     0x0307: "clear the work-variable area",
     0x0326: "set BUFEND from the top of the TPA; check free memory",
-    0x0345: "derive the memory-scaled paging constants",
     0x035E: "store PGMARGN; choose BUFLO by memory size",
     0x036E: "store BUFHI; compute IOBATCH",
     0x037A: "store IOBATCH; require a command-line filename",
@@ -659,7 +668,6 @@ LOCAL_DESCS = {
     0x0C33: "insert loop: make gap room, copy a chunk",
     0x0C43: "copy-into-gap loop (mask bit 7)",
     0x0C53: "restore DE and return",
-    0x0C6B: "MKGAP loop: relocate text / page out to free the gap",
     0x0CA0: "search exhausted: set 'not found'",
     0x0CD4: "carry -> not found; else position the cursor",
     0x0CD8: "backward-search setup (scan toward TXTBEG)",
@@ -691,7 +699,6 @@ LOCAL_DESCS = {
     0x0EC5: "wildcard: report a match",
     0x0EC7: "^S: match a separator (non-alphanumeric)",
     0x0ED0: "wildcard: report a mismatch",
-    0x0F0D: "cursor after the gap: slide the gap right",
     0x0F54: "lay out the window",
     0x0F57: "detect a cursor-row change -> reposition",
     0x0F7F: "body-paint loop: poll, fetch the next char",
@@ -837,9 +844,6 @@ LOCAL_DESCS = {
     0x1DD1: "lower the BAKREC mark if needed",
     0x1DDF: "restore and return",
     0x1E01: "return",
-    0x1E05: "slide the gap toward higher addresses (cursor right)",
-    0x1E28: "slide the gap toward lower addresses (cursor left)",
-    0x1E4C: "validate the target is within the buffer pointers",
     0x1E62: "slide regions up until the gap reaches the target",
     0x1E73: "fix up the pointers past the gap",
     0x1E76: "pointer fix-up loop",
@@ -859,7 +863,6 @@ LOCAL_DESCS = {
     0x20F7: "'DISK FULL' on a write error",
     0x2140: "adjust the FCB random-record number by BC",
     0x215E: "wrapped / overflow: flag EOF",
-    0x21A0: "store CR; set the FCB extent flag",
     0x21A9: "set the DMA address (BDOS 1A)",
     0x21B9: "skip spaces; accept a leading '+'",
     0x21CD: "parse the decimal digits",

@@ -354,7 +354,7 @@ L0326:
 	LDA	L01B8
 	ADI	0FH
 	CMP	H
-	JC	L0345
+	JC	PGCONST
 	CALL	FATAL
 	DB	'NOT ENOUGH MEM',0H
 
@@ -374,7 +374,7 @@ L0326:
 ;8.  (L272C is also set to 8 here, but nothing ever reads it.)
 ;Bigger machines thus page in larger gulps and keep a deeper margin,
 ;so a given edit triggers fewer, larger disk transfers.
-L0345:
+PGCONST:
 	MOV	A,H
 	ORA	A
 	RAR
@@ -812,8 +812,8 @@ OPTSET:
 ;reset the paging-window limits for a whole-file command scan
 CMDINI:
 	LXI	H,PGINIT
-	SHLD	L2745
-	SHLD	L2747
+	SHLD	WRLIM
+	SHLD	RDLIM
 	LXI	H,0H
 	SHLD	OPTFLG
 	DCR	L
@@ -1871,8 +1871,9 @@ MKGAP:
 	PUSH	B
 	PUSH	D
 	PUSH	H
-;MKGAP loop: relocate text / page out to free the gap
-L0C6B:
+
+;MKGAP retry loop: relocate text / page out to free the gap
+MKGAPL:
 	CALL	PRSPAN
 	MOV	A,B
 	ORA	A
@@ -1880,9 +1881,9 @@ L0C6B:
 	CALL	BUFSUM
 	MOV	A,D
 	ORA	A
-	JNZ	L1E4C
+	JNZ	MOVGAP
 	CALL	MKROOM
-	JNC	L0C6B
+	JNC	MKGAPL
 	CALL	ERRMSG
 	DB	'MEM FULL',0H
 
@@ -2385,18 +2386,19 @@ PUTCUR:
 	LHLD	GAPBEG
 	INX	H
 	CALL	CMP16
-	JNC	L0F0D
+	JNC	PUTCRT
 	XCHG
 	LXI	D,TXTBEG
-	JMP	L1E28
-;cursor after the gap: slide the gap right
-L0F0D:
+	JMP	GAPLF
+
+;PUTCUR: target after the gap -> slide the gap right
+PUTCRT:
 	LHLD	GAPEND
 	CALL	CMP16
 	CC	PUTCERR
 	XCHG
 	LXI	D,GAPEND
-	JMP	L1E05
+	JMP	GAPRT
 
 ;'PUTCUR ERR' stub (bad cursor buffer address)
 PUTCERR:
@@ -3738,7 +3740,7 @@ MEASURE:
 	LHLD	GAPBEG
 	CALL	SUBHD
 	INR	H
-	SHLD	L2745
+	SHLD	WRLIM
 	CALL	SCANEOL
 	XCHG
 	LHLD	CURROW
@@ -4423,7 +4425,7 @@ FLUSHTX:
 	PUSH	D
 	PUSH	H
 	LXI	H,81H
-	SHLD	L2745
+	SHLD	WRLIM
 	LXI	H,BUFEND
 	CALL	PUTHOLE
 	LHLD	TXTEND
@@ -4811,7 +4813,7 @@ L1D54:
 ;CY if GAPBEG is below the PAGEOUT write limit (L2745)
 CKWRLIM:
 	PUSH	H
-	LHLD	L2745
+	LHLD	WRLIM
 	XCHG
 	LHLD	GAPBEG
 	CALL	SUBHD
@@ -4822,7 +4824,7 @@ CKWRLIM:
 ;compare GAPEND against the read limit (L2747)
 CKRDLIM:
 	PUSH	H
-	LHLD	L2747
+	LHLD	RDLIM
 	XCHG
 	LHLD	GAPEND
 	DAD	D
@@ -4918,7 +4920,7 @@ L1E01:
 ;over the gap (MEMCPY); L1E28 moves it toward lower addresses (cursor
 ;left) by copying before-gap text up (MEMCPYR).  Each then rewrites the
 ;affected boundary pointers so GAPBEG/GAPEND straddle the new position.
-L1E05:
+GAPRT:
 	XCHG
 	PUSH	H
 	CALL	LDHLI
@@ -4944,8 +4946,9 @@ L1E05:
 	PUSH	B
 	PUSH	D
 	PUSH	H
+
 ;slide the gap toward lower addresses (cursor left)
-L1E28:
+GAPLF:
 	XCHG
 	INX	H
 	INX	H
@@ -4980,8 +4983,9 @@ PUTHOLE:
 	PUSH	B
 	PUSH	D
 	PUSH	H
-;validate the target is within the buffer pointers
-L1E4C:
+
+;move the gap to address DE (PUTHOLE body, no register save)
+MOVGAP:
 	XCHG
 	LXI	H,QBEG
 	CALL	CMP16
@@ -5692,7 +5696,7 @@ SETREC:
 	LXI	H,0CH
 	DAD	D
 	CMP	M
-	JZ	L21A0
+	JZ	SETRCR
 	PUSH	H
 	PUSH	PSW
 	LXI	H,21H
@@ -5707,14 +5711,15 @@ SETREC:
 	CALL	BDOSFN
 	DB	0FH	;.
 	INR	A
-	JNZ	L21A0
+	JNZ	SETRCR
 	MOV	A,B
 	ORA	A
 	STC
 	JZ	L21A9
 	CALL	MAKEF
-;store CR; set the FCB extent flag
-L21A0:
+
+;SETREC: extent already open -> set CR and DMA
+SETRCR:
 	LXI	H,20H
 	DAD	D
 	MOV	M,C
@@ -6816,9 +6821,13 @@ BUFEND:
 	DB	0C9H	;.
 L2744:
 	DB	23H	;#
-L2745:
+
+;PAGEOUT write limit (don't spill text above this point)
+WRLIM:
 	DB	7EH,0CDH	;~.
-L2747:
+
+;PAGEIN read limit (partner of WRLIM)
+RDLIM:
 	DB	36H,27H	;6'
 
 ;screen auto-config gate (nonzero => skip F7FFH detection)

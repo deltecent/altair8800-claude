@@ -83,14 +83,14 @@ PUTCUR:
 	LHLD	GAPBEG
 	INX	H
 	CALL	CMP16
-	JNC	L0F0D          ; target after the gap -> slide right
+	JNC	PUTCRT         ; target after the gap -> slide right
 	XCHG
 	LXI	D,TXTBEG
-	JMP	L1E28          ; slide the gap LEFT (cursor moved up/left)
+	JMP	GAPLF          ; slide the gap LEFT (cursor moved up/left)
 ```
 
-The two slides are the primitives `L1E05` (right: copy after-gap text *down*
-over the gap with `MEMCPY`) and `L1E28` (left: copy before-gap text *up* with
+The two slides are the primitives `GAPRT` (right: copy after-gap text *down*
+over the gap with `MEMCPY`) and `GAPLF` (left: copy before-gap text *up* with
 the reverse copy `MEMCPYR`).  Each rewrites the boundary pointers afterward so
 `GAPBEG`/`GAPEND` straddle the new position.  The general "move the gap to
 address `DE`" routine is `PUTHOLE`, which chains region slides
@@ -120,7 +120,7 @@ MKGAP:
 	PUSH	B
 	PUSH	D
 	PUSH	H
-L0C6B:
+MKGAPL:
 	CALL	PRSPAN         ; is there already gap room?
 	MOV	A,B
 	ORA	A
@@ -128,9 +128,9 @@ L0C6B:
 	CALL	BUFSUM         ; total bytes in use
 	MOV	A,D
 	ORA	A
-	JNZ	L1E4C          ; can relocate text within RAM? do it (PUTHOLE)
+	JNZ	MOVGAP         ; can relocate text within RAM? do it (PUTHOLE)
 	CALL	MKROOM         ; else PAGE TEXT OUT TO DISK to free RAM
-	JNC	L0C6B          ; got room -> retry
+	JNC	MKGAPL         ; got room -> retry
 	CALL	ERRMSG
 	DB	'MEM FULL',0H  ; truly out of memory
 ```
@@ -193,7 +193,7 @@ already pulled back, and `PAGEIN` uses them to choose the source vs. backup file
 ### Tuning to memory size
 
 At startup `INIT` scales the paging behaviour to the machine (see the block
-comment on `L0345`).  From `H`, the high byte of `BUFEND` (≈ the buffer size in
+comment on `PGCONST`).  From `H`, the high byte of `BUFEND` (≈ the buffer size in
 256-byte pages):
 
 * `PGSCALE = ((H>>3) + 2) AND 3CH`, `PGSCAL2 = PGSCALE*2` — batch sizing for `SPILL`
@@ -242,7 +242,7 @@ SETREC:
 	LXI	H,0CH
 	DAD	D
 	CMP	M              ; same extent already open?
-	JZ	L21A0          ;   yes -> just set CR + DMA
+	JZ	SETRCR         ;   yes -> just set CR + DMA
 	...                    ;   no  -> close old extent, open/create the new one
 ```
 
@@ -271,7 +271,7 @@ RDSEC:
 	CALL	GETKEY         ; drain the keyboard while we're here
 	XRA	A
 	CALL	SETREC
-	JC	L20C5
+	JC	IOEOF
 	CALL	BDOSC
 	DB	14H            ; <- BDOS function 14H = read sequential
 	ORA	A
@@ -351,7 +351,7 @@ the window's low bound up to the cursor — advancing a virtual column/row with
 screen cell.
 
 A subtle but important detail: `MEASURE` also raises the `PAGEOUT` write-limit
-(`L2745`) to the window top, so **text that is currently on screen is never
+(`WRLIM`) to the window top, so **text that is currently on screen is never
 spilled to disk**.  This is where rendering ties back into the virtual buffer.
 
 ### Scrolling
