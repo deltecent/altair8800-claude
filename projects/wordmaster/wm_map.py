@@ -19,7 +19,16 @@ import trace as _trace
 
 IMAGE_END = 0x2A00
 
-SEEDS = [0x0100, 0x0103]
+SEEDS = [
+    0x0100, 0x0103,
+    # Entry points reached only indirectly (via pushed addr / vector / a caller
+    # that is itself reached indirectly) — found by the gap audit.
+    0x0636,     # LXI'd at 054A, dispatched: DCX SP/SP; CALL..; JMP 054E
+    0x1E02,     # PUSH B/D/H save-all prologue -> falls into reached 1E05
+    0x1E25,     # PUSH B/D/H save-all prologue -> falls into reached 1E28
+    0x1F9A,     # DCX H/H; JMP 1F95
+    0x29D5,     # routine reached via the code vector stored at 01B7
+]
 
 PTR_TABLES = [
     (0x11C5, 32),   # video-mode control-key handler table (keys 00H..1FH)
@@ -46,12 +55,54 @@ NAMES = {
 }
 
 # --- Symbol / comment overrides --------------------------------------------
+# Phase-2 names.  Verified by control-flow analysis; see BLOCK_COMMENTS for the
+# reasoning behind each.  Naming only — the emitted bytes are unchanged.
 LABELS = {
     0x0005: 'BDOS',
+    # console / string I/O
+    0x24FC: 'CONOUT',   # output one char in A (with 1B->'$', 7F->'~' xlate)
+    0x24E3: 'CRLF',     # output CR,LF
+    0x230E: 'PUTSTR',   # print NUL-terminated string at DE (saves regs)
+    0x2318: 'PUTSTR0',  #   inner loop of PUTSTR (no register save)
+    0x29B8: 'DECOUT',   # print A as unsigned decimal
+    # error / abort machinery
+    0x1FD0: 'BDOSFN',   # call BDOS with the inline function byte; result in A
+    0x1FE7: 'FATAL',    # print inline message, then abort (never returns)
+    0x0463: 'ABORT',    # restore saved SP, return to the main command loop
+    0x2760: 'SAVSP',    # saved stack pointer (restored by ABORT)
+    # file operations (each calls BDOSFN <fn>; some FATAL on error)
+    0x1FF4: 'OPENF',    # BDOS open; then zero FCB random-record bytes
+    0x200F: 'CLOSEF',   # BDOS close; FATAL 'CLOSE ERR' on failure
+    0x2028: 'DELF',     # BDOS delete
+    0x203A: 'MAKEF',    # BDOS make;  FATAL 'DIRECTORY FULL' on failure
+    0x208C: 'RENF',     # BDOS rename; FATAL 'RENAME FAILURE' on failure
 }
 
 LINE_COMMENTS = {}
-BLOCK_COMMENTS = {}
+
+BLOCK_COMMENTS = {
+    0x1FD0: ("BDOSFN -- call BDOS with the 1-byte function number stored inline\n"
+             "immediately after the CALL; BDOS result returned in A.  The inline\n"
+             "byte is declared data via wm_map.INLINE_CALLS so the trace skips it."),
+    0x1FE7: ("FATAL -- print a fatal error message and abort.  Emits CRLF, prints\n"
+             "the NUL-terminated string that follows the CALL, emits CRLF, then\n"
+             "jumps to ABORT.  Does not return; callers are 'CALL FATAL' + 'msg',0."),
+    0x0463: ("ABORT -- unwind: reload SP from SAVSP and RET, dropping back to the\n"
+             "main command loop after a fatal error."),
+    0x230E: ("PUTSTR -- print the NUL-terminated string pointed to by DE, one char\n"
+             "at a time via CONOUT.  Preserves PSW/HL/DE."),
+    0x24E3: "CRLF -- print carriage return + line feed via CONOUT.",
+    0x24FC: ("CONOUT -- output the character in A, translating ESC (1BH) to '$'\n"
+             "and DEL (7FH) to '~' before sending."),
+    0x29B8: "DECOUT -- print the value in A as unsigned decimal.",
+    0x1FF4: ("OPENF -- BDOS open the FCB, then zero the FCB random-record bytes\n"
+             "(FCB+22H/+23H) so the file reads from the start."),
+    0x200F: "CLOSEF -- BDOS close the file; FATAL 'CLOSE ERR' if it fails.",
+    0x2028: "DELF -- BDOS delete the file named by the FCB.",
+    0x203A: "MAKEF -- BDOS create the file; FATAL 'DIRECTORY FULL' if it fails.",
+    0x208C: "RENF -- BDOS rename the file; FATAL 'RENAME FAILURE' if it fails.",
+}
+
 FORCE_NUMERIC = set()
 
 # --- Build the region map from the trace -----------------------------------
