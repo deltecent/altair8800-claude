@@ -27,7 +27,10 @@ SEEDS = [
     0x1E02,     # PUSH B/D/H save-all prologue -> falls into reached 1E05
     0x1E25,     # PUSH B/D/H save-all prologue -> falls into reached 1E28
     0x1F9A,     # DCX H/H; JMP 1F95
-    0x29D5,     # routine reached via the code vector stored at 01B7
+    # NOTE: 29D5 is NOT code -- it is the text-buffer start (TXTBUF), the value
+    # in BUFBASE (01B7).  The init at 02DA writes 0 there and points all the
+    # gap-buffer pointers at it.  The 29D5..2A00 bytes in the COM file are just
+    # the tail of the last sector.  (An earlier seed here mis-read it as code.)
 ]
 
 PTR_TABLES = [
@@ -52,6 +55,7 @@ NAMES = {
     0x0100: 'START',
     0x0106: 'BANNER',
     0x11C5: 'VKTAB',    # video-mode key dispatch table
+    0x29D5: 'TXTBUF',   # text-buffer start (gap buffer); rest of file = sector tail
 }
 
 # --- Symbol / comment overrides --------------------------------------------
@@ -60,6 +64,7 @@ NAMES = {
 LABELS = {
     0x0005: 'BDOS',
     # terminal / install configuration block (patched at install time)
+    0x01B7: 'BUFBASE',  # initial text-buffer pointer (-> TXTBUF) set at install
     0x01B9: 'SCRNHT',   # screen height in rows (here 18H = 24); TXTROWS=SCRNHT-2
     0x01BA: 'SCRNWID',  # screen width in columns (here 50H = 80)
     0x01BB: 'CLREOL',   # clear-to-end-of-line sequence (ESC [ K), FFH-terminated
@@ -73,6 +78,8 @@ LABELS = {
     0x2697: 'OLDROW',   # previous CURROW (redraw compares against it)
     0x268F: 'SAVROW',   # saved snapshot of CURROW (cursor/scroll math)
     0x2690: 'GOALCOL',  # target/stop column (F0H = end of line)
+    0x273D: 'GAPBEG',   # gap-buffer gap start = cursor insertion point
+    0x2743: 'BUFEND',   # text-buffer end (top of usable RAM, from BDOS 0006)
     0x269E: 'DSPADJ',   # deferred display-fixup flag; triggers the scroll fix
     0x2699: 'REDRAW',   # full-redraw-needed flag (set by ^O; tested atop refresh)
     0x26A7: 'BRKFLG',   # ^C-at-console break flag; polled to abort long ops
@@ -149,6 +156,14 @@ BLOCK_COMMENTS = {
     0x1F9F: ("CMP16 -- 16-bit unsigned compare of DE against HL: sets flags from\n"
              "the high bytes (D-H), or the low bytes (E-L) when the high bytes are\n"
              "equal.  A is preserved; only the flags are returned."),
+    0x29D5: ("TXTBUF -- start of the in-memory text buffer (a gap buffer).  At\n"
+             "init (02DA) BUFBASE (01B7) supplies this address: a 0 is written\n"
+             "here and all the gap pointers (GAPBEG etc.) are set to it; BUFEND\n"
+             "(2743) marks the top.  The 29D5..2A00 bytes in the COM file are just\n"
+             "the unused tail of the last 128-byte sector."),
+    0x273D: ("GAPBEG -- gap-buffer gap start: the cursor / insertion point.  Text\n"
+             "before the cursor sits below it; the gap (free space) begins here.\n"
+             "The fundamental char-left probe (0C07) reads the byte at GAPBEG-1."),
     0x01B9: ("SCRNHT -- configured screen height in rows (patched at install).\n"
              "TXTROWS is derived as SCRNHT-2.  Followed by SCRNWID (width) and\n"
              "CLREOL (the clear-to-end-of-line escape sequence, ESC [ K, FFH-term)."),
