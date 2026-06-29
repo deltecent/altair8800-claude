@@ -898,29 +898,32 @@ QEXEC:
 	PUSH	H
 	LHLD	L2754
 	PUSH	H
-;execute the Q-buffer as commands once
-L06E5:
+
+;QX macro replay loop: run the Q-buffer through CMDISP once
+QXLOOP:
 	LHLD	CMDCNT
 	PUSH	H
 	CALL	HOLEQ
 	LHLD	QBEG
 	CALL	CMDISP
-	JC	L06F8
-	JNZ	L070E
-;restore the count and repeat CMDCNT times
-L06F8:
+	JC	QXNEXT
+	JNZ	QXERR
+
+;restore the count and repeat the QX macro CMDCNT times
+QXNEXT:
 	POP	H
 	SHLD	CMDCNT
 	CC	CLRCNT
 	CALL	CNTDEC
-	JNZ	L06E5
+	JNZ	QXLOOP
 	POP	H
 	SHLD	L2754
 	POP	H
 	SHLD	CMDPTR
 	RET
-;report ' QX?' (macro error)
-L070E:
+
+;' QX?' macro error
+QXERR:
 	CALL	IPRINT
 	DB	' QX?',0H
 	JMP	L0527

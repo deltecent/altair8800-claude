@@ -364,7 +364,96 @@ direction — the rendering layer and the virtual buffer working as one.
 
 ---
 
-## 6. Putting it together — typing a character
+## 6. The Q-buffer: blocks, repeats, and macros
+
+The **Q-buffer** is WordMaster's one general-purpose register — clipboard,
+repeat-text store, *and* macro recorder — implemented as a **second gap buffer**
+at the low end of memory, just below the text:
+
+```
+ TXTBUF                                                            BUFEND
+   | 0 | QBEG ...... QEND |        text + gap (section 1)        | free |
+         \___ Q-buffer ___/
+```
+
+`QEND` is its insertion point; `QEND == QBEG` means it is empty.  Because the
+Q-buffer is simply another `(base,limit)` entry in the pointer array from
+section 1, it reuses *all* of the gap machinery: `MKGAP` makes room inside it,
+`INSSTR`/`INSBLK`/`CPYGAP` fill it, `PUTHOLE` slides it aside when the text
+buffer needs to grow, and `BUFSUM` counts it as bytes-in-use.  `QROOM` guards
+its size against the `RESVMEM` (`0D80H`) reserve — overflow raises `'QBUF FULL'`.
+
+The command-mode `Q` verb reads the next letter and dispatches (`QBUFOP`):
+
+```asm
+QBUFOP:
+	CALL	CGETU          ; the sub-command letter
+	...
+	CPI	'P'
+	JZ	QPUT
+	CPI	'X'
+	JZ	QEXEC
+	...
+	CPI	'L'
+	JZ	QLOAD
+	CPI	'T'
+	JZ	QTYPE
+	CPI	'K'
+	JZ	QKILL
+	CPI	'G'
+	JZ	QGET
+```
+
+| Command | Routine | Effect (per `WM.HLP`) |
+|---------|---------|-----------------------|
+| `nQP` | `QPUT` | put (cut) *n* lines from the file into the Q-buffer, deleting them |
+| `nQG` | `QGET` | get (paste) the Q-buffer into the file, *n* times |
+| `nQLtext$` | `QLOAD` | load literal `text` into the Q-buffer |
+| `nQT` | `QTYPE` | type the Q-buffer to the console *n* times |
+| `QK` | `QKILL` | kill (clear) the Q-buffer (`QEND := QBEG`) |
+| `nQX` | `QEXEC` | execute the Q-buffer contents as commands (macro), *n* times |
+
+A leading `/` makes `QP`/`QL` **append** instead of replace — `QCLRNEW` empties
+the buffer first only when `/` is absent.  `QPUT` moves each line out of the
+text with `QCOPY`, deleting it from the file as it copies, so cut-and-paste is
+`nQP` (cut) followed by `QG` (paste) elsewhere.
+
+### Macros
+
+`QX` is the elegant part: it just feeds the Q-buffer's bytes back through the
+**command interpreter**.  A macro is therefore nothing more than a stored
+command-mode command string — load it with `QL`, replay it with `QX`:
+
+```asm
+QEXEC:
+	CALL	CKSTACK        ; refuse to recurse the stack to death
+	...
+QXLOOP:
+	LHLD	CMDCNT
+	PUSH	H
+	CALL	HOLEQ
+	LHLD	QBEG
+	CALL	CMDISP         ; run the Q-buffer AS commands
+	JC	QXNEXT
+	JNZ	QXERR          ; ' QX?' on error
+QXNEXT:
+	POP	H
+	SHLD	CMDCNT
+	CC	CLRCNT
+	CALL	CNTDEC
+	JNZ	QXLOOP          ; repeat CMDCNT times
+```
+
+`CMDISP` here is the very same interpreter the top-level `CMDLP` loop uses, so a
+macro can do anything you could type at the `*` prompt — including `<...>`
+repeat loops (`CMDLOOP`) and even a nested `QX`.  `CKSTACK` bounds the
+recursion: a runaway macro reports `'STACK OVFL'` rather than crashing, and a
+command error inside the macro reports `' QX?'`.  The whole replay runs `CMDCNT`
+times.
+
+---
+
+## 7. Putting it together — typing a character
 
 A single keystroke exercises all four subsystems:
 

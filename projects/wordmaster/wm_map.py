@@ -543,6 +543,9 @@ LABELS = {
     0x21A0: 'SETRCR',   # SETREC: extent already open -> set CR and DMA
     0x2745: 'WRLIM',    # PAGEOUT write limit (don't spill text above this point)
     0x2747: 'RDLIM',    # PAGEIN read limit (partner of WRLIM)
+    0x06E5: 'QXLOOP',   # QX macro replay loop: run the Q-buffer through CMDISP once
+    0x06F8: 'QXNEXT',   # restore the count and repeat the QX macro CMDCNT times
+    0x070E: 'QXERR',    # ' QX?' macro error
 }
 
 # Per-label one-line descriptions for the .ASM, harvested from the inline
@@ -607,9 +610,6 @@ LOCAL_DESCS = {
     0x062C: "^D: trap to the debugger via RST 7 (if DBGFLG)",
     0x0691: "run the looped command group once",
     0x069E: "decrement the loop count; stop at 0",
-    0x06E5: "execute the Q-buffer as commands once",
-    0x06F8: "restore the count and repeat CMDCNT times",
-    0x070E: "report ' QX?' (macro error)",
     0x072C: "'C' command: move CMDCNT chars, then scroll",
     0x0732: "'D' command: delete CMDCNT chars",
     0x073E: "backward delete: set GAPBEG to the target",
