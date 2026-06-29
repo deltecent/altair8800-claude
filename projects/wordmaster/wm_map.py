@@ -72,6 +72,7 @@ LABELS = {
     0x1F95: 'LDHLI',    # HL <- word pointed to by HL
     0x0D4A: 'ADDAHL',   # HL <- HL + A (unsigned)
     0x1F9F: 'CMP16',    # 16-bit compare DE vs HL (flags only)
+    0x0C07: 'PEEKL',    # read char left of cursor ([GAPBEG-1]); CY if at TXTBEG
     # editor screen state (block at 2680; see TXTROWS block comment)
     0x2680: 'TXTROWS',  # text rows in the edit window (screen height - 2)
     0x2683: 'CURROW',   # cursor's current row within the window
@@ -156,6 +157,10 @@ BLOCK_COMMENTS = {
     0x1F95: ("LDHLI -- HL <- the 16-bit word pointed to by HL (load indirect).\n"
              "Used e.g. by KEYDISP to fetch a handler address out of VKTAB."),
     0x0D4A: "ADDAHL -- HL <- HL + A, unsigned (8-bit index into a table at HL).",
+    0x0C07: ("PEEKL -- read the character immediately left of the cursor (the byte\n"
+             "at GAPBEG-1) into A; carry is set (and A is 0) when already at TXTBEG.\n"
+             "The wrapper at 0C14 calls this and, if at the edge, drops its return\n"
+             "address to abort the calling edit command."),
     0x1F9F: ("CMP16 -- 16-bit unsigned compare of DE against HL: sets flags from\n"
              "the high bytes (D-H), or the low bytes (E-L) when the high bytes are\n"
              "equal.  A is preserved; only the flags are returned."),

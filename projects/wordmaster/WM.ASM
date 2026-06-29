@@ -1391,7 +1391,12 @@ L0BEB:
 	DAD	D
 	POP	PSW
 	RET
-L0C07:
+
+;PEEKL -- read the character immediately left of the cursor (the byte
+;at GAPBEG-1) into A; carry is set (and A is 0) when already at TXTBEG.
+;The wrapper at 0C14 calls this and, if at the edge, drops its return
+;address to abort the calling edit command.
+PEEKL:
 	LHLD	GAPBEG
 	DCX	H
 	PUSH	D
@@ -1402,7 +1407,7 @@ L0C07:
 	ORA	A
 	RET
 L0C14:
-	CALL	L0C07
+	CALL	PEEKL
 	RNC
 	INX	SP
 	INX	SP
@@ -2120,7 +2125,7 @@ L10F7:
 	RAR
 	STA	L2685
 	CALL	L1425
-	CALL	L0C07
+	CALL	PEEKL
 	JC	L1125
 	CPI	0DH
 	JNZ	L1125
@@ -2271,7 +2276,7 @@ KEYH:
 	CALL	L0C14
 	CALL	L1656
 	CALL	L0EE5
-	CALL	L0C07
+	CALL	PEEKL
 	CPI	0DH
 	RNZ
 	CALL	L1358
@@ -2541,7 +2546,7 @@ L144B:
 	CALL	L0AFF
 	CALL	L14C5
 	CALL	L1656
-	CALL	L0C07
+	CALL	PEEKL
 	CPI	0DH
 	JZ	RUBOUT
 	RET
@@ -2569,7 +2574,7 @@ L147F:
 	JMP	L14B2
 L148E:
 	CALL	L14B2
-	CALL	L0C07
+	CALL	PEEKL
 	JC	L149B
 	CALL	L22FA
 	RNZ
