@@ -940,7 +940,11 @@ L072C:
 L0732:
 	CALL	CHRPOS
 
-;delete from the cursor to buffer address HL (dir per sign)
+;Delete primitives.  DELTO removes the text between the cursor and
+;address HL by swallowing it into the gap (extending GAPBEG backward or
+;GAPEND forward per the sign), then UPDMARK + page.  DELLN = GOLINE then
+;DELTO (delete CMDCNT lines); the video deletes are the single-char
+;cases -- DELL (char left, via SETGAPB) and DELR (char right).
 DELTO:
 	JM	L073E
 	SHLD	GAPEND
@@ -1797,7 +1801,12 @@ INSCNT:
 	MVI	B,0H
 	JMP	L0C2C
 
-;insert a BC-counted byte range at [DE] into the text
+;Gap-insertion path.  INSBLK splices a BC-counted byte range at [DE]
+;into the text at the cursor; INSSTR / INSREPL do the same for the
+;SRCHBUF string (into a given buffer / at the cursor).  All funnel
+;through one loop that, per chunk, MKGAPs room then CPYGAPs the bytes
+;into the gap (masking bit 7) and advances the gap pointer; MARKGB
+;updates the record marks when the target is the main text gap.
 INSBLK:
 	LXI	H,GAPBEG
 ;insert: note GAPBEG, check the length
@@ -1838,7 +1847,9 @@ L0C53:
 	POP	D
 	RET
 
-;ensure >=1 free gap byte (falls into MKGAP when gap empty)
+;GAPRSV -- guarantee at least one free byte in the gap before an insert:
+;if the gap is non-empty just return &GAPBEG, otherwise fall into MKGAP
+;to make room (relocating text, or paging it out to disk).
 GAPRSV:
 	PUSH	D
 	LHLD	GAPBEG
@@ -2434,7 +2445,12 @@ L0F57:
 	CMP	L
 	CNZ	NOTEMOV
 
-;repaint the window body (the bulk of REFRESH)
+;PAINT -- repaint the window body.  CLS-clears the screen, then streams
+;the buffered text from the window top through CONOUT one char at a time
+;(GETCNT for the before-gap run, RGET past the gap), a screen line per
+;loop, polling RPOLL so pending type-ahead can cut a slow repaint short.
+;On completion it sets SCRNOK so REFRESH won't repaint the body again
+;until something dirties it.
 PAINT:
 	LDA	SCRNOK
 	ORA	A
@@ -3481,7 +3497,11 @@ L15F8:
 	CALL	STEPPOS
 	CALL	ROWDN
 
-;advance the cursor down to screen row D
+;TOROW / TOCOL -- move the cursor to a target position within the text.
+;TOROW advances down to screen row D (stepping chars, counting wraps);
+;TOCOL then advances along that row until CURCOL reaches GOALCOL (or the
+;line ends).  The vertical-movement commands use them to hold the cursor
+;near its goal column when changing lines.
 TOROW:
 	LDA	CURROW
 	CMP	D
@@ -3557,7 +3577,10 @@ DECWROW:
 	POP	H
 	RET
 
-;AND of the up-to-date flags (269D & CURLOK & SCRNOK)
+;Redraw-flag helpers.  SETRDRW clears SCRNOK to force a full body
+;repaint; DRWFLAG returns the AND of the three up-to-date flags
+;(269D & CURLOK & SCRNOK) so REFRESH can tell at a glance whether
+;anything needs drawing; REDRAWQ runs LAYOUT only when REDRAW is set.
 DRWFLAG:
 	LXI	H,L269D
 	MOV	A,M
@@ -3615,7 +3638,9 @@ FEEDNL0:
 	XRA	A
 	STA	ROWTMP
 
-;emit newlines to scroll until the row reaches L268D
+;FEEDNL -- scroll the screen by sending line feeds until the tracked row
+;reaches LINTOP (the cursor line's target row).  Used by the scroll
+;commands and LAYOUT to roll fresh lines onto the display.
 FEEDNL:
 	MVI	A,LF
 	CALL	CONOUT
@@ -3743,7 +3768,11 @@ L178F:
 	CALL	STEPPOS
 	JMP	L178F
 
-;measure the after-cursor line width, with wrap
+;MEASAFT / SCANEOL -- line measurement for layout.  SCANEOL scans
+;forward to the next newline; MEASAFT measures the on-screen width of
+;the line after the cursor (tab expansion + SCRNWID wrap), so MEASURE
+;knows how many screen rows the cursor's line occupies and where the
+;window bottom falls.
 MEASAFT:
 	CALL	ROWROOM
 	JC	L17C9
@@ -3837,7 +3866,11 @@ ROWROOM:
 	STC
 	RET
 
-;measure the cursor's screen row/column within its line
+;MEASCUR -- find where the cursor sits on screen.  Scans the text from
+;the window's low bound up to the cursor, advancing a virtual column /
+;row (STEPPOS, wrapping at SCRNWID and expanding tabs) so CURCOL/CURROW
+;land on the cursor's screen cell; returns that (col,row) word.  MEASURE
+;uses it to place the window and the cursor.
 MEASCUR:
 	CALL	MEASLO
 	MVI	A,'{'
@@ -4230,7 +4263,11 @@ PAGESTP:
 	CALL	CNTTST
 	RZ
 
-;page in the current scroll direction: DIRFLG<0 REWIND else FILLBUF
+;PAGEDIR -- bring more text into the window in the current scroll
+;direction: REWIND (re-read text previously spilled to OUTFCB) when
+;DIRFLG is backward, else FILLBUF (read more input) when forward.
+;SCRLST calls it after repositioning so a scroll or whole-file search
+;can run past the buffered window.
 PAGEDIR:
 	CALL	POLLBRK
 	LDA	DIRFLG
@@ -4255,7 +4292,11 @@ MKROOM:
 	RNC
 	JMP	READAH
 
-;page the window in the DIRFLG direction up to the margin
+;PAGEWIN / PGNEED -- keep enough text buffered around the cursor for a
+;search.  PGNEED returns carry while the active edge (TXTBEG scanning
+;back, GAPEND scanning forward) is still within PGMARGN*256 bytes of the
+;buffer end; PAGEWIN then PAGEDIRs one increment at a time until the
+;margin is met or the input runs out.
 PAGEWIN:
 	CALL	PGNEED
 	RC
@@ -4286,7 +4327,12 @@ L1ACE:
 	CALL	CMP16
 	JMP	POPRET
 
-;write-behind: PAGEOUT a batch of sectors to free RAM
+;SPILL -- write-behind a whole batch of text sectors to OUTFCB at once,
+;freeing several KB at the bottom of the buffer rather than one 128-byte
+;record per call.  PAGEOUTs the first sector, then loops PAGEOUTing more
+;(the batch size scaled from PGSCAL2 / IOBATCH).  Stops early with carry
+;when PAGEOUT can write no further (the gap / still-visible-text limit,
+;CKWRLIM).  MKROOM calls SPILL when the gap runs dry.
 SPILL:
 	PUSH	B
 	PUSH	D
@@ -4388,7 +4434,10 @@ L1B55:
 	JNC	L1B55
 	JMP	POPRET
 
-;read-ahead: PAGEIN a batch of sectors
+;READAH -- read-ahead a batch of input records onto the TXTEND side so
+;the window holds more text after the cursor: PAGEIN one record, then
+;IOBATCH-1 more.  Larger machines (bigger IOBATCH) read further ahead,
+;so forward motion crosses fewer disk boundaries.
 READAH:
 	PUSH	B
 	PUSH	D
@@ -4551,7 +4600,11 @@ FILLBF2:
 	JNZ	L1C5C
 	JMP	POPRET
 
-;top up the buffer from the input file(s)
+;FILLBUF -- top the in-RAM window up from the input file(s).  Reserves
+;free space (RESVBUF, up to BUFHI), then reads records (RDIN) onto the
+;TXTEND side, cleaning each (CLNSEC), until the reserve is filled or the
+;input is exhausted (INRDY).  Run at startup once the file is open and
+;whenever forward motion needs more text than is buffered.
 FILLBUF:
 	PUSH	B
 	PUSH	D
@@ -4714,7 +4767,12 @@ L1D1A:
 	CALL	ERRMSG
 	DB	'MEM SHORTAGE, TRY CLEARING QBUF',0H
 
-;PUTHOLE, then compute the free byte count
+;BUFFREE / FREEREC / RESVBUF -- free-space accounting.  BUFFREE collapses
+;the gap (PUTHOLE), BUFSUMs the bytes in use and subtracts from the
+;buffer size (clamped) to get the free bytes; FREEREC converts that to a
+;capped record count; RESVBUF grows the reserved region toward BUFHI.
+;The paging code sizes read-ahead from these and raises 'MEM SHORTAGE'
+;when nothing can be freed.
 BUFFREE:
 	CALL	PUTHOLE
 	PUSH	D
@@ -4781,7 +4839,11 @@ MARKGB:
 	POP	D
 	RNZ
 
-;update the disk record marks (OUTREC/SRCREC/BAKREC) after a move
+;UPDMARK -- after the gap moves, recompute the file-record marks that
+;say which records are currently in RAM: OUTREC (the TXTBEG / output-
+;write side) and SRCREC / BAKREC (the GAPEND / input-read side), via
+;PTRREC + RECBASE.  PAGEOUT, PAGEIN and SETREC consult these to decide
+;when a real disk transfer is needed versus when the data is buffered.
 UPDMARK:
 	PUSH	B
 	PUSH	D
@@ -4850,7 +4912,12 @@ L1E01:
 	PUSH	B
 	PUSH	D
 	PUSH	H
-;slide the gap toward higher addresses (cursor right)
+
+;Gap-slide primitives behind PUTCUR / PUTHOLE.  L1E05 moves the gap
+;toward higher addresses (cursor right) by copying after-gap text down
+;over the gap (MEMCPY); L1E28 moves it toward lower addresses (cursor
+;left) by copying before-gap text up (MEMCPYR).  Each then rewrites the
+;affected boundary pointers so GAPBEG/GAPEND straddle the new position.
 L1E05:
 	XCHG
 	PUSH	H
@@ -4951,7 +5018,12 @@ PUTHERR:
 	CALL	FATAL
 	DB	'PUTHOLE ERR',0H
 
-;DE := sum of every region span (total bytes in use)
+;Buffer pointer-array mechanics.  The buffer is described by a row of
+;(base,limit) pointer pairs (BUFBEG, QBEG/QEND, ..., GAPBEG/GAPEND):
+;PRSPAN returns one pair's span, NEXTPR steps to the next, AFTLEN gives
+;the after-cursor length, and BUFSUM sums every span to get the total
+;bytes in use.  HOLEUP / HOLEDN slide a whole region up / down and
+;rewrite its pointer -- the moves PUTHOLE chains to relocate the gap.
 BUFSUM:
 	PUSH	B
 	PUSH	H
@@ -5451,7 +5523,15 @@ RDPREV:
 	CALL	RECDEC
 	RC
 
-;BDOS read-seq one record into [HL]; CY on EOF
+;Random-record disk engine.  Every text transfer is a 128-byte record
+;addressed by an absolute number in the FCB (FCB+22/23); SETREC splits
+;it into extent + CR and re-opens the extent so the file can be seeked.
+;  RDSEC  -- read one record into [HL] (CY on EOF);
+;  RDNEXT -- RDSEC then bump the record; RDPREV -- step back, then RDSEC;
+;  WRSEC  -- write one record; WRREC adds extent / 'DISK FULL' handling;
+;  WRRECA / WRRECP -- write then advance / poll-break then write;
+;  RECINC / RECDEC -- adjust the record number by +/-1.
+;This seekability is what lets the window spill forward and REWIND back.
 RDSEC:
 	CALL	GETKEY
 	XRA	A
@@ -6113,7 +6193,11 @@ L2415:
 ENDLN:
 	MVI	A,CR
 
-;display a char during refresh, clearing to EOL as needed
+;Line-output helpers (refresh time).  PUTDSP emits one char of a line
+;being painted via PUTCOL (COLADV + CONOUT, tracking the column); at a
+;line end CLREOLN erases to the right margin -- using the terminal's
+;clear-to-EOL escape (CLREOL / EREOL) when it has one, else padding with
+;spaces.  ENDLN finishes the current line (entered with CR).
 PUTDSP:
 	CPI	CR
 	CZ	CLREOLN
@@ -6375,7 +6459,10 @@ PUTCC:
 	POP	PSW
 	RET
 
-;update CURCOL / CURROW for an output char (CR/LF aware)
+;TRKPOS -- keep CURCOL/CURROW in step with what is actually sent to the
+;terminal: CR zeroes the column, LF advances the row (scrolling the
+;count at the screen bottom), any other char bumps the column.  Called
+;from the raw output path (PUTCC) so the cursor model matches the glass.
 TRKPOS:
 	LXI	H,CURCOL
 	CPI	LF

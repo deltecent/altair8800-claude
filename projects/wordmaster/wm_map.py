@@ -1412,6 +1412,119 @@ BLOCK_COMMENTS = {
              "  CMP16 / LDHLI / ADDAHL  (named earlier)\n"
              "and the gap pointer-array mechanics PRSPAN/AFTLEN/BUFSUM/NEXTPR plus\n"
              "HOLEUP/HOLEDN (the region slides PUTHOLE uses to relocate the gap)."),
+
+    # === Virtual-buffer paging (detailed) ===================================
+    0x1ADD: ("SPILL -- write-behind a whole batch of text sectors to OUTFCB at once,\n"
+             "freeing several KB at the bottom of the buffer rather than one 128-byte\n"
+             "record per call.  PAGEOUTs the first sector, then loops PAGEOUTing more\n"
+             "(the batch size scaled from PGSCAL2 / IOBATCH).  Stops early with carry\n"
+             "when PAGEOUT can write no further (the gap / still-visible-text limit,\n"
+             "CKWRLIM).  MKROOM calls SPILL when the gap runs dry."),
+    0x1B5E: ("READAH -- read-ahead a batch of input records onto the TXTEND side so\n"
+             "the window holds more text after the cursor: PAGEIN one record, then\n"
+             "IOBATCH-1 more.  Larger machines (bigger IOBATCH) read further ahead,\n"
+             "so forward motion crosses fewer disk boundaries."),
+    0x1C4D: ("FILLBUF -- top the in-RAM window up from the input file(s).  Reserves\n"
+             "free space (RESVBUF, up to BUFHI), then reads records (RDIN) onto the\n"
+             "TXTEND side, cleaning each (CLNSEC), until the reserve is filled or the\n"
+             "input is exhausted (INRDY).  Run at startup once the file is open and\n"
+             "whenever forward motion needs more text than is buffered."),
+    0x1A91: ("PAGEDIR -- bring more text into the window in the current scroll\n"
+             "direction: REWIND (re-read text previously spilled to OUTFCB) when\n"
+             "DIRFLG is backward, else FILLBUF (read more input) when forward.\n"
+             "SCRLST calls it after repositioning so a scroll or whole-file search\n"
+             "can run past the buffered window."),
+    0x1AAE: ("PAGEWIN / PGNEED -- keep enough text buffered around the cursor for a\n"
+             "search.  PGNEED returns carry while the active edge (TXTBEG scanning\n"
+             "back, GAPEND scanning forward) is still within PGMARGN*256 bytes of the\n"
+             "buffer end; PAGEWIN then PAGEDIRs one increment at a time until the\n"
+             "margin is met or the input runs out."),
+    0x1D9B: ("UPDMARK -- after the gap moves, recompute the file-record marks that\n"
+             "say which records are currently in RAM: OUTREC (the TXTBEG / output-\n"
+             "write side) and SRCREC / BAKREC (the GAPEND / input-read side), via\n"
+             "PTRREC + RECBASE.  PAGEOUT, PAGEIN and SETREC consult these to decide\n"
+             "when a real disk transfer is needed versus when the data is buffered."),
+    0x1D3D: ("BUFFREE / FREEREC / RESVBUF -- free-space accounting.  BUFFREE collapses\n"
+             "the gap (PUTHOLE), BUFSUMs the bytes in use and subtracts from the\n"
+             "buffer size (clamped) to get the free bytes; FREEREC converts that to a\n"
+             "capped record count; RESVBUF grows the reserved region toward BUFHI.\n"
+             "The paging code sizes read-ahead from these and raises 'MEM SHORTAGE'\n"
+             "when nothing can be freed."),
+    0x20B4: ("Random-record disk engine.  Every text transfer is a 128-byte record\n"
+             "addressed by an absolute number in the FCB (FCB+22/23); SETREC splits\n"
+             "it into extent + CR and re-opens the extent so the file can be seeked.\n"
+             "  RDSEC  -- read one record into [HL] (CY on EOF);\n"
+             "  RDNEXT -- RDSEC then bump the record; RDPREV -- step back, then RDSEC;\n"
+             "  WRSEC  -- write one record; WRREC adds extent / 'DISK FULL' handling;\n"
+             "  WRRECA / WRRECP -- write then advance / poll-break then write;\n"
+             "  RECINC / RECDEC -- adjust the record number by +/-1.\n"
+             "This seekability is what lets the window spill forward and REWIND back."),
+
+    # === Buffer manipulation (detailed) =====================================
+    0x0C29: ("Gap-insertion path.  INSBLK splices a BC-counted byte range at [DE]\n"
+             "into the text at the cursor; INSSTR / INSREPL do the same for the\n"
+             "SRCHBUF string (into a given buffer / at the cursor).  All funnel\n"
+             "through one loop that, per chunk, MKGAPs room then CPYGAPs the bytes\n"
+             "into the gap (masking bit 7) and advances the gap pointer; MARKGB\n"
+             "updates the record marks when the target is the main text gap."),
+    0x0C55: ("GAPRSV -- guarantee at least one free byte in the gap before an insert:\n"
+             "if the gap is non-empty just return &GAPBEG, otherwise fall into MKGAP\n"
+             "to make room (relocating text, or paging it out to disk)."),
+    0x0735: ("Delete primitives.  DELTO removes the text between the cursor and\n"
+             "address HL by swallowing it into the gap (extending GAPBEG backward or\n"
+             "GAPEND forward per the sign), then UPDMARK + page.  DELLN = GOLINE then\n"
+             "DELTO (delete CMDCNT lines); the video deletes are the single-char\n"
+             "cases -- DELL (char left, via SETGAPB) and DELR (char right)."),
+    0x1E05: ("Gap-slide primitives behind PUTCUR / PUTHOLE.  L1E05 moves the gap\n"
+             "toward higher addresses (cursor right) by copying after-gap text down\n"
+             "over the gap (MEMCPY); L1E28 moves it toward lower addresses (cursor\n"
+             "left) by copying before-gap text up (MEMCPYR).  Each then rewrites the\n"
+             "affected boundary pointers so GAPBEG/GAPEND straddle the new position."),
+    0x1E95: ("Buffer pointer-array mechanics.  The buffer is described by a row of\n"
+             "(base,limit) pointer pairs (BUFBEG, QBEG/QEND, ..., GAPBEG/GAPEND):\n"
+             "PRSPAN returns one pair's span, NEXTPR steps to the next, AFTLEN gives\n"
+             "the after-cursor length, and BUFSUM sums every span to get the total\n"
+             "bytes in use.  HOLEUP / HOLEDN slide a whole region up / down and\n"
+             "rewrite its pointer -- the moves PUTHOLE chains to relocate the gap."),
+
+    # === Screen rendering (detailed) ========================================
+    0x0F64: ("PAINT -- repaint the window body.  CLS-clears the screen, then streams\n"
+             "the buffered text from the window top through CONOUT one char at a time\n"
+             "(GETCNT for the before-gap run, RGET past the gap), a screen line per\n"
+             "loop, polling RPOLL so pending type-ahead can cut a slow repaint short.\n"
+             "On completion it sets SCRNOK so REFRESH won't repaint the body again\n"
+             "until something dirties it."),
+    0x1816: ("MEASCUR -- find where the cursor sits on screen.  Scans the text from\n"
+             "the window's low bound up to the cursor, advancing a virtual column /\n"
+             "row (STEPPOS, wrapping at SCRNWID and expanding tabs) so CURCOL/CURROW\n"
+             "land on the cursor's screen cell; returns that (col,row) word.  MEASURE\n"
+             "uses it to place the window and the cursor."),
+    0x179E: ("MEASAFT / SCANEOL -- line measurement for layout.  SCANEOL scans\n"
+             "forward to the next newline; MEASAFT measures the on-screen width of\n"
+             "the line after the cursor (tab expansion + SCRNWID wrap), so MEASURE\n"
+             "knows how many screen rows the cursor's line occupies and where the\n"
+             "window bottom falls."),
+    0x16D4: ("FEEDNL -- scroll the screen by sending line feeds until the tracked row\n"
+             "reaches LINTOP (the cursor line's target row).  Used by the scroll\n"
+             "commands and LAYOUT to roll fresh lines onto the display."),
+    0x2421: ("Line-output helpers (refresh time).  PUTDSP emits one char of a line\n"
+             "being painted via PUTCOL (COLADV + CONOUT, tracking the column); at a\n"
+             "line end CLREOLN erases to the right margin -- using the terminal's\n"
+             "clear-to-EOL escape (CLREOL / EREOL) when it has one, else padding with\n"
+             "spaces.  ENDLN finishes the current line (entered with CR)."),
+    0x1660: ("Redraw-flag helpers.  SETRDRW clears SCRNOK to force a full body\n"
+             "repaint; DRWFLAG returns the AND of the three up-to-date flags\n"
+             "(269D & CURLOK & SCRNOK) so REFRESH can tell at a glance whether\n"
+             "anything needs drawing; REDRAWQ runs LAYOUT only when REDRAW is set."),
+    0x2574: ("TRKPOS -- keep CURCOL/CURROW in step with what is actually sent to the\n"
+             "terminal: CR zeroes the column, LF advances the row (scrolling the\n"
+             "count at the screen bottom), any other char bumps the column.  Called\n"
+             "from the raw output path (PUTCC) so the cursor model matches the glass."),
+    0x15FE: ("TOROW / TOCOL -- move the cursor to a target position within the text.\n"
+             "TOROW advances down to screen row D (stepping chars, counting wraps);\n"
+             "TOCOL then advances along that row until CURCOL reaches GOALCOL (or the\n"
+             "line ends).  The vertical-movement commands use them to hold the cursor\n"
+             "near its goal column when changing lines."),
 }
 
 # Instruction addresses whose MVI A,/CPI immediate is a NUMBER, not a console
