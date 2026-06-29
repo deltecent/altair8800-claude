@@ -131,8 +131,13 @@ def num(v):
 
 
 class Disassembler:
+    # Opcodes whose 8-bit immediate is treated as a console character: MVI A,d8
+    # and CPI d8.  These are where character codes load/compare; counts, masks
+    # and arithmetic immediates live in other opcodes and stay numeric.
+    CHAR_OPS = frozenset({0x3E, 0xFE})
+
     def __init__(self, data, regions, labels, line_comments, block_comments,
-                 force_numeric):
+                 force_numeric, char_equs=None):
         self.data = data
         self.org = ORG
         self.end = ORG + len(data)
@@ -141,8 +146,24 @@ class Disassembler:
         self.line_comments = line_comments      # addr -> str (end-of-line)
         self.block_comments = block_comments    # addr -> str (block, before)
         self.force_numeric = set(force_numeric) # instr-addr -> keep operand numeric
+        self.char_equs = dict(char_equs or {})  # byte value -> control-char EQU name
+        self.used_char_equs = set()             # char EQU values actually emitted
         self.referenced = {}                    # addr -> auto label name
         self.instr_starts = set()               # addrs that begin an emitted line
+
+    def _d8_text(self, a, op, val):
+        """Render an 8-bit immediate.  For MVI A / CPI a console character becomes
+        a named control-char EQU (CR/LF/ESC/...) or a 'c' literal; counts, masks
+        and anything in FORCE_NUMERIC stay numeric.  Always byte-exact: 'c'
+        assembles to ord(c) and the EQU to its value."""
+        if a not in self.force_numeric and op in self.CHAR_OPS:
+            nm = self.char_equs.get(val)
+            if nm:
+                self.used_char_equs.add(val)
+                return nm
+            if 0x20 <= val <= 0x7E and val != 0x27:   # printable, excluding quote
+                return "'" + chr(val) + "'"
+        return num(val)
 
     def byte(self, a):
         return self.data[a - self.org]
@@ -206,7 +227,7 @@ class Disassembler:
             return a + 1
         operand_text = ''
         if kind == 'd8':
-            operand_text = num(self.byte(a + 1))
+            operand_text = self._d8_text(a, op, self.byte(a + 1))
         elif kind == 'd16':
             v = self.word(a + 1)
             if a not in self.force_numeric and self.in_image(v):
@@ -291,8 +312,14 @@ class Disassembler:
                     if a not in self.placed_labels]
         equs = [f'{nm}\tEQU\t{num(a)}' for nm, a in unplaced]
 
+        # ASCII control-character constants, emitted only when actually used.
+        char_equs = [f'{nm}\tEQU\t{num(v)}'
+                     for v, nm in sorted(self.char_equs.items())
+                     if v in self.used_char_equs]
+
+        out.extend(char_equs)
         out.extend(equs)
-        if equs:
+        if equs or char_equs:
             out.append('')
         out.extend(body)
         out.append('')
@@ -392,7 +419,7 @@ def main():
     data = load_image()
     d = Disassembler(data, wm_map.REGIONS, wm_map.LABELS,
                      wm_map.LINE_COMMENTS, wm_map.BLOCK_COMMENTS,
-                     wm_map.FORCE_NUMERIC)
+                     wm_map.FORCE_NUMERIC, getattr(wm_map, 'CHAR_EQUS', {}))
     d.scan()
     src = d.emit()
     with open(OUT, 'w') as f:

@@ -15,7 +15,7 @@ seeds / labels / region overrides, and `disasm.py` emits the `.ASM`.
 | File | Purpose |
 |------|---------|
 | `WM.COM` | the original binary being disassembled (ground truth) |
-| `WM.HLP` | WordMaster help file (shipped data) |
+| `WM.HLP` | WordMaster help file (shipped data); the authoritative video/command keymap used to verify the command annotations |
 | `disasm.py` | 8080 disassembler/annotator — emits `WM.ASM` |
 | `trace.py` | recursive-descent control-flow trace (code vs data) |
 | `wm_map.py` | annotation map: SEEDS, PTR_TABLES, INLINE_CALLS, LABELS, … |
@@ -38,10 +38,20 @@ seeds / labels / region overrides, and `disasm.py` emits the `.ASM`.
 `W`'s the result back as `WMT.COM`, and diffs. Success prints
 `BYTE-EXACT MATCH ✓`.
 
+## Readability
+
+- `disasm.py` renders `MVI A,d8` / `CPI d8` console-character immediates as named
+  control-char EQUs (`CR` `LF` `ESC` `TAB` `BS` `BEL` `EOF`(^Z) `DEL`, from
+  `wm_map.CHAR_EQUS`) or `'c'` literals; counts/masks and the four entries in
+  `FORCE_NUMERIC` stay numeric.  (`SUB` is an 8080 mnemonic, so ^Z is `EOF`.)
+
 ## Trace status
 
 - code coverage: ~82.9% reachable (rest is data: strings, tables, work area)
-- `INLINE_CALLS` handles `1FD0` (BDOS call with an inline function-number byte)
+- `INLINE_CALLS` handles `1FD0` (`BDOSFN`) and `1FD9` (`BDOSC`) — both read a
+  BDOS function number from an inline byte after the CALL.  Marking `1FD9`
+  turned the 7 direct sites' fn bytes (previously mis-decoded as `INR D` /
+  `LDAX D` / `NOP`) into clear `DB <fn>` lines; still byte-exact.
 - `25A7..29B8` is the working-variable / buffer area (emitted as `DB`)
 - `29D5` (`TXTBUF`) is the text-buffer start, not code; rest of file = sector tail
 
@@ -59,12 +69,65 @@ Named so far (all in `wm_map.py`, verified by access-site analysis):
   `GOALCOL` `DSPADJ` `REDRAW` `INSMOD`
 - **Terminal config**: `SCRNHT` `SCRNWID` `CLREOL` `BUFBASE`
 - **Gap buffer**: `TXTBUF` `TXTBEG` `GAPBEG` `GAPEND` `TXTEND` `BUFEND`
+  plus `BUFBEG` `TXTBAS` `QBEG`/`QEND` (the ^Q scratch buffer) and `DIRFLG`
+- **BDOS layer**: `BDOSC` (inline-fn BDOS call; `BDOSFN` is the DMA-80H wrapper)
+- **Random-record disk engine**: `SETREC` `RDSEC` `RDNEXT` `RDPREV` `WRSEC`
+  `WRREC` `WRRECP` `RECINC` `RECDEC`; sector staging `SECBUF` `STAGSEC` `CLNSEC`
+- **Virtual buffering**: `PAGEOUT` `SPILL` `PAGEIN` `READAH` `FILLBUF` `FLUSHTX`
+  `REWIND` `SAVCLO` `PAGEDIR`; input side `RDIN` `INRDY` (+ `BAKRDY` flag)
+- **Buffer management**: `PUTHOLE` (gap move) `PUTGAP` `GAPRSV` `MKGAP`;
+  right-of-cursor scan `RGET0` `RGET` `RPEEK` `RPEEKX` (mirror of `PEEKL`)
+- **FCBs**: `OUTFCB` (new version) `BAKFCB` (`WMBACKUP$$$`) `AUXFCB` (help / ^R/^W)
+- **BIOS/console**: `BIOSC` (WBOOT-vector dispatch) `KBDIN` `KBDST` `CONO`
+  `OUTCH0` `OUTCHR` `PUTCC` `TRKPOS` `LASTCH` `POLLBRK` `CKBRK`
+- **Terminal / cursor addressing**: `OUTCH` `CLRHOM` `SETXY` `HOME` `CLS`
+  `EREOL` `PADDLY` `GOROW` `GOSAV`
+- **Display**: `PUTCUR` (move cursor = slide the gap) and `REFRESH` (repaint
+  driver)
+- **REFRESH layout/scroll engine**: `VIDEO` (full-screen edit mode) `MEASURE`
+  `LAYOUT` `REDRAWQ` `SCRLFIX` `DRWFLAG` `SETRDRW` `RPOLL` `MEASCUR` `SETROW`
+  `ROWROOM` `STEPPOS` `FEEDNL` `WAITKEY` `POLLKEY` `SCRINIT`; state vars
+  `WINROW` `ROWTMP` `SCRNOK` `CURLOK` `PREVKEY` `REPACC` `TERMID`.  The
+  measure-time snapshot vars (`2687`/`2689`/`268B`/`268D`/`2691`/`2693`/`2695`)
+  have verified roles documented in the `MEASURE` comment but keep `Lxxxx`
+  names to avoid over-precision.
+- **Command interpreter**: `CMDISP` `CGETC` `CGETU` `CMDINI` `CLRCNT` `CNUM`
+  `ISDIGIT`; state `CMDPTR` `CMDCNT`
+- **Find / substitute engine**: `FIND` `FINDA` `SUBS` `SUBSA` (the F/N/R/S
+  commands) over `FINDB`/`SUBB`; matchers `MATCHF` `MATCHB`, scanners `SCANF`
+  `SCANB` `NLFWD` `NLBACK`, wildcard `WCMATCH` (^A any / ^S separator / ^O
+  not-X), `ISALNUM`; movement `GOLINE` `CHRPOS`; string parse `RDSTR`/`RDSTR2`
+  into `SRCHBUF`/`SRCHLEN`
+- **Video-mode edit commands**: the `KEY*` handlers' functions are documented
+  in the `VKTAB` block comment (full keymap from `WM.HLP`).  Shared primitives
+  named: `DELL` `DELR` `DELTO` `DELLN` `INSCRLF` `MVPREP` `ROWUP` `ROWDN`
+  `GETREP` `ISREP` `TOCOL` `TOROW`
+- **More command handlers**: `APPEND` `CMDINS` `CMDLOOP` `QBUFOP` `SLEEP`
+  `PUTCHR`; edit-exit `ENDEDIT` `ASKABRT` `EDNEXT` `EDEND` `EDORIG` `EDQUIT`
+- **Startup / main loop**: `INIT` (entry, version check, buffer + FCB setup,
+  paging-constant computation, file open) → `CMDLP` (top-level loop) with
+  `RDLINE`; flags `DBGFLG` `DSTDRV` `NEWFIL`; paging constants `BUFLO` `BUFHI`
+  `IOBATCH` (the rest of the `272B`..`2730` cluster described in the `INIT`
+  comment)
+- **Q-buffer operations**: `QBUFOP` dispatch over `QPUT` `QGET` `QLOAD` `QTYPE`
+  `QKILL` `QEXEC` (macro) with `QCLRNEW` `QCOPY` `QROOM` `CKSTACK`; the
+  Q-buffer is a second gap buffer (`QBEG`/`QEND`) sharing the text's insert
+  helpers `INSBLK` `INSSTR` `CPYGAP`
+- **Block file I/O**: `YANKF` (Y) `WRITEF` (W) over `AUXFCB`, with `GETFCB`
+  (parse filename) and `WRBLK`
+- **Scroll-step paging layer**: `SCRLST` `MKROOM` `PAGEWIN` `PGNEED` (+ margin
+  `PGMARGN`) — ties cursor movement / whole-file search to disk paging
+
+The virtual-buffer model (window of the file in RAM, spilled to / re-read from
+`OUTFCB`, filled from the source/backup files) is written up in the `PAGEOUT`
+block comment in `wm_map.py`.
 
 Not yet named (need deeper, slower routine-level tracing; left as `Lxxxx` to
-avoid mislabeling): the cursor save/restore snapshot group (`2689`/`268B`/
-`268D`/`2691`/`2693`/`2695`), the char-display state machine (`26A0`/`26A2`/
-`26A4`), `2685` (a row/scroll accumulator with conflicting uses), and most
-buffer-operation routines (inlined gap shuffles).
+avoid mislabeling): the MEASURE snapshot vars (`2687`/`2689`/`268B`/`268D`/
+`2691`/`2693`/`2695`, roles in the `MEASURE` comment); the remaining display
+flags (`269D`/`26A4`/`26A6`/`26A8`/`2749`); the record-position marks
+(`2720`/`2722`/`2724`) and the scratch paging constants (`272B`/`272C`/`272E`,
+described in the `INIT` comment).
 
 ## Ready prompt
 

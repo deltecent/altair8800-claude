@@ -19,6 +19,20 @@ import trace as _trace
 
 IMAGE_END = 0x2A00
 
+# ASCII control characters that appear as console-char immediates (MVI A / CPI).
+# disasm.py emits these as EQUs and renders matching immediates by name; other
+# printable immediates (20H..7EH) become 'c' literals.  Byte-exact either way.
+CHAR_EQUS = {
+    0x07: 'BEL',    # ^G  bell
+    0x08: 'BS',     # ^H  backspace
+    0x09: 'TAB',    # ^I  tab
+    0x0A: 'LF',     # ^J  line feed
+    0x0D: 'CR',     # ^M  carriage return
+    0x1A: 'EOF',    # ^Z  CP/M text EOF  (SUB is an 8080 mnemonic, so not usable)
+    0x1B: 'ESC',    # ^[  escape
+    0x7F: 'DEL',    #     delete / rubout
+}
+
 SEEDS = [
     0x0100, 0x0103,
     # Entry points reached only indirectly (via pushed addr / vector / a caller
@@ -40,7 +54,8 @@ PTR_TABLES = [
 # CALL helpers that consume N inline data bytes after the call site, so the
 # trace skips them instead of decoding them as code.
 INLINE_CALLS = {
-    0x1FD0: 1,      # BDOS-call helper: next byte is the BDOS function number
+    0x1FD0: 1,      # BDOSFN: next byte is the BDOS function number (DMA preset to 80H)
+    0x1FD9: 1,      # BDOSC: next byte is the BDOS function number (raw, caller sets DMA)
 }
 
 # Override the kind of specific data gaps (default for a gap is 'bytes',
@@ -141,6 +156,199 @@ LABELS = {
     0x1205: 'KEYESC',  # ^[  (ESC)
     0x1460: 'KEYFS',   # ^\
     0x1346: 'KEYRS',   # ^^
+    # --- BDOS access layer (see BDOSC block comment) ---------------------
+    0x1FD9: 'BDOSC',    # call BDOS with inline 1-byte fn number (caller sets DMA)
+    # --- random-record disk engine (FCB+22/23 holds an absolute record #) -
+    0x2167: 'SETREC',   # position FCB to its random-record; set DMA=HL; reopen extent
+    0x20B4: 'RDSEC',    # BDOS read-seq one record into [HL]; CY on EOF
+    0x20A9: 'RDNEXT',   # RDSEC, then advance the record number (+1)
+    0x20B0: 'RDPREV',   # step the record number (-1), then RDSEC (re-read prior)
+    0x210A: 'WRSEC',    # BDOS write-seq one record from [HL]; returns disk status
+    0x20CB: 'WRREC',    # write one record with extent / DISK FULL handling
+    0x212F: 'WRRECP',   # poll ^C-break, then WRREC
+    0x2135: 'RECINC',   # FCB random-record number += 1
+    0x213C: 'RECDEC',   # FCB random-record number += -1
+    # --- 128-byte sector staging --------------------------------------------
+    0x27E9: 'SECBUF',   # 128-byte disk sector staging buffer (DMA for partial I/O)
+    0x1BEB: 'STAGSEC',  # copy a partial last sector to SECBUF, ^Z-padding the tail
+    0x1C8F: 'CLNSEC',   # strip parity (ANI 7F) of an input sector; stop at ^Z -> count
+    # --- input read layer (source FCB 005C / backup FCB BAKFCB) -------------
+    0x1C76: 'RDIN',     # read the next input record (backup if BAKRDY, else source)
+    0x1CAA: 'INRDY',    # NZ if any input data remains (source 005B or BAKRDY set)
+    # --- virtual-buffer paging (see PAGEOUT block comment) ------------------
+    0x1B0C: 'PAGEOUT',  # spill one text sector (at TXTBEG) to OUTFCB; TXTBEG += 128
+    0x1ADD: 'SPILL',    # write-behind: PAGEOUT a batch of sectors to free RAM
+    0x1B40: 'FLUSHTX',  # write ALL buffered text out to OUTFCB
+    0x1B7E: 'PAGEIN',   # read one input record in at TXTEND; TXTEND grows
+    0x1B5E: 'READAH',   # read-ahead: PAGEIN a batch of sectors
+    0x1C4D: 'FILLBUF',  # top up the buffer from the input file(s)
+    0x1CC1: 'REWIND',   # re-read previously-spilled text back from OUTFCB (scroll up)
+    0x1D51: 'SAVCLO',   # FLUSHTX + write final partial sector + close OUTFCB
+    0x1A91: 'PAGEDIR',  # page in the current scroll direction: DIRFLG<0 REWIND else FILLBUF
+    # --- gap-buffer management ---------------------------------------------
+    0x1E49: 'PUTHOLE',  # relocate the gap to address DE (validated; 'PUTHOLE ERR' if not)
+    0x0BAC: 'PUTGAP',   # insert char A at the gap (GAPRSV, store, advance GAPBEG)
+    0x0C55: 'GAPRSV',   # ensure >=1 free gap byte (falls into MKGAP when gap empty)
+    0x0C68: 'MKGAP',    # enlarge the gap: relocate text / page out to disk; 'MEM FULL'
+    0x186E: 'RGET0',    # begin a right-scan: HL=GAPEND text, BC=chars to TXTEND
+    0x187F: 'RGET',     # next char to the right [HL++], BC--; pages in at end; CY at EOF
+    0x187C: 'RPEEK',    # RGET0 then RGET: fresh read of the char right of the cursor
+    0x1875: 'RPEEKX',   # RPEEK; on EOF drop caller's return (abort the edit command)
+    # --- buffer / file work variables --------------------------------------
+    0x2731: 'BUFBEG',   # buffer base (= TXTBUF); fixed low bound for span accounting
+    0x2733: 'QBEG',     # scratch / ^Q ("quote") buffer begin
+    0x2735: 'QEND',     # scratch / ^Q buffer end (QEND=QBEG means empty)
+    0x2739: 'TXTBAS',   # text-area base (TXTBUF+1, past the 0 sentinel); floor for TXTBEG
+    0x275C: 'DIRFLG',   # scroll / search direction (negative = backward / toward file start)
+    0x26AB: 'OUTFCB',   # output-file FCB (the new version being written)
+    0x26D1: 'BAKFCB',   # backup-file FCB ('WMBACKUP$$$')
+    0x26D0: 'BAKRDY',   # backup-file-has-data flag (read by RDIN / INRDY)
+    0x26F8: 'AUXFCB',   # auxiliary FCB (WM.HLP help, ^R/^W read/write other file)
+    # --- BIOS / console primitives (see BIOSC block comment) ---------------
+    0x23C7: 'BIOSC',    # call a BIOS routine via [0001H] (WBOOT) + offset in A
+    0x23B4: 'KBDIN',    # BIOS CONIN; a ^C (03H) also sets BRKFLG
+    0x23C0: 'KBDST',    # BIOS CONST; A/flags NZ if a key is waiting
+    0x259E: 'CONO',     # BIOS CONOUT the char in A
+    0x2592: 'OUTCH0',   # raw console output (clears LASTCH, then CONO)
+    0x259B: 'OUTCHR',   # console output the char in A, recording it in LASTCH
+    0x2567: 'PUTCC',    # output a char and track the screen position (TRKPOS)
+    0x2574: 'TRKPOS',   # update CURCOL / CURROW for an output char (CR/LF aware)
+    0x26A1: 'LASTCH',   # the last character sent to the console
+    0x23D6: 'POLLBRK',  # poll input / ^C-break during long ops (no-op if NOPOLL clear)
+    0x23FA: 'CKBRK',    # test & clear BRKFLG; on ^C flush the type-ahead buffer
+    # --- terminal escape / cursor-addressing layer (see CLRHOM comment) ----
+    0x01EF: 'OUTCH',    # send one raw byte to the console (-> OUTCH0)
+    0x0180: 'CLRHOM',   # clear the whole screen (ESC[2J) and home the cursor
+    0x0196: 'SETXY',    # emit cursor-address escape for HL (H=column, L=row)
+    0x01C0: 'HOME',     # cursor home (ESC[1;1H)
+    0x01F2: 'CLS',      # clear screen, reset CURROW, then pad-delay
+    0x0239: 'EREOL',    # emit erase-to-end-of-line (ESC[K)
+    0x024F: 'PADDLY',   # terminal pad / delay loop (A = count; polls input)
+    0x0208: 'GOSAV',    # position the cursor to row SAVROW
+    0x020B: 'GOROW',    # position the cursor to the screen row in HL (skip if already there)
+    # --- high-level display -------------------------------------------------
+    0x0EE5: 'PUTCUR',   # move the edit cursor to buffer address DE (slide the gap there)
+    0x0F2B: 'REFRESH',  # repaint the edit window and reposition the cursor
+    # --- REFRESH layout / scroll engine (see VIDEO + MEASURE comments) ------
+    0x10F7: 'VIDEO',    # enter full-screen (video) edit mode; per-keystroke loop
+    0x1728: 'MEASURE',  # measure the window layout; fill the snapshot vars
+    0x1674: 'LAYOUT',   # lay out / vertically scroll so the cursor line fits
+    0x1669: 'REDRAWQ',  # LAYOUT only if REDRAW is set
+    0x16F0: 'SCRLFIX',  # reconcile WINROW when the cursor scrolled off-window
+    0x1660: 'DRWFLAG',  # AND of the up-to-date flags (269D & CURLOK & SCRNOK)
+    0x1425: 'SETRDRW',  # request a full body repaint (SCRNOK := 0)
+    0x105D: 'RPOLL',    # poll type-ahead during a repaint; mask which phases to skip
+    0x1816: 'MEASCUR',  # measure the cursor's screen row/column within its line
+    0x1801: 'SETROW',   # CURROW := A-1, then ROWROOM
+    0x1807: 'ROWROOM',  # CY + overflow if no room for CURROW+2 rows in TXTROWS
+    0x249A: 'STEPPOS',  # advance CURCOL/CURROW for one scanned char (wrap at SCRNWID)
+    0x16D4: 'FEEDNL',   # emit newlines to scroll until the row reaches L268D
+    0x18B4: 'WAITKEY',  # wait for a key, REFRESH-ing the screen while idle
+    0x18BE: 'POLLKEY',  # non-blocking key poll (CY if none)
+    0x18E3: 'SCRINIT',  # configure screen geometry from the byte at F7FFH; clear screen
+    # --- REFRESH state variables -------------------------------------------
+    0x2685: 'WINROW',   # cursor line's row within the edit window (signed)
+    0x2682: 'ROWTMP',   # scratch row counter during the partial-scroll repaint
+    0x269B: 'SCRNOK',   # window body up-to-date flag (0 => full repaint needed)
+    0x269C: 'CURLOK',   # cursor-line/position up-to-date flag (0 => reposition)
+    0x26A0: 'PREVKEY',  # previous command key (compared to detect a repeat)
+    0x26A2: 'REPACC',   # auto-repeat accelerator phase (ramps 1->4->10H->40H)
+    0x274A: 'TERMID',   # cached copy of the [F7FFH] screen-geometry config byte
+    # --- command-mode interpreter (see CMDISP block comment) ---------------
+    0x0541: 'CMDISP',   # command-mode interpreter: parse one command + dispatch
+    0x0644: 'CGETC',    # fetch next command-line char, advance CMDPTR (Z at end)
+    0x0649: 'CGETU',    # CGETC, upper-cased if a letter
+    0x0668: 'CMDINI',   # reset the paging-window limits for a whole-file command scan
+    0x0806: 'CLRCNT',   # clear the command count (CMDCNT) and direction
+    0x21B4: 'CNUM',     # parse a [+/-][n|'#'] count/direction arg -> CMDCNT, DIRFLG
+    0x2229: 'ISDIGIT',  # carry set iff A is '0'..'9'
+    0x274F: 'CMDPTR',   # command-line parse pointer
+    0x2758: 'CMDCNT',   # command repeat / range count argument
+    # --- search-string parsing ---------------------------------------------
+    0x091A: 'RDSTR',    # read a delimited search string into SRCHBUF (^N->CRLF, ^Y->ESC)
+    0x0913: 'RDSTR2',   # RDSTR for the replacement string (source ptr L2752)
+    0x2762: 'SRCHLEN',  # length of the parsed search string
+    0x2763: 'SRCHBUF',  # search / replacement string buffer
+    # --- find / substitute engine (see FINDB block comment) ----------------
+    0x0CB5: 'FIND',     # 'F': find one occurrence, paging the window as needed
+    0x0C96: 'FINDA',    # 'N': find scanning forward through the whole file
+    0x0CEB: 'SUBS',     # 'S': substitute one occurrence, paging the window
+    0x0CA8: 'SUBSA',    # 'R': substitute scanning through the whole file
+    0x0CBD: 'FINDB',    # find once within the buffer window (dir per DIRFLG); PUTCUR
+    0x0CF3: 'SUBB',     # find + replace once within the buffer window
+    0x0D51: 'MATCHF',   # forward string-match of SRCHBUF in the text
+    0x0D79: 'MATCHB',   # backward string-match
+    0x0E7D: 'NLFWD',    # scan forward to the next newline (A=0AH, -> SCANF)
+    0x0E7F: 'SCANF',    # scan forward over BC bytes for a char (wildcard-aware)
+    0x0E94: 'NLBACK',   # scan backward to a newline (-> SCANB)
+    0x0E96: 'SCANB',    # scan backward over BC bytes for a char
+    0x0EAB: 'WCMATCH',  # search-wildcard match (01H ^A any, 13H ^S separator, 0FH ^O not-X)
+    0x0ED7: 'ISALNUM',  # test whether a char is a letter or digit
+    0x0E04: 'GOLINE',   # move CMDCNT lines (counting newlines), paging as needed
+    0x0DA0: 'CHRPOS',   # buffer position CMDCNT characters from the cursor
+    # --- video-mode edit-command primitives (see VKTAB block comment) ------
+    0x144B: 'DELL',     # delete the one character left of the cursor
+    0x14EF: 'DELR',     # delete the one character right of the cursor
+    0x0735: 'DELTO',    # delete from the cursor to buffer address HL (dir per sign)
+    0x0778: 'DELLN',    # delete CMDCNT lines from the cursor (GOLINE + DELTO)
+    0x15E2: 'INSCRLF',  # insert a CR,LF pair into the text at the cursor
+    0x1374: 'MVPREP',   # before a cursor move: force a redraw if the line isn't current
+    0x164C: 'ROWDN',    # if A is LF, WINROW++ (account a line crossed going down)
+    0x1656: 'ROWUP',    # if A is LF, WINROW-- (account a line crossed going up)
+    0x15EC: 'GETREP',   # read and clear REPACC (the auto-repeat phase)
+    0x15F3: 'ISREP',    # Z if this key repeats PREVKEY
+    0x1612: 'TOCOL',    # advance the cursor toward GOALCOL on the current line
+    0x15FE: 'TOROW',    # advance the cursor down to screen row D
+    # --- command-mode command handlers (functions per WM.HLP) --------------
+    0x08D4: 'APPEND',   # 'A': do 1L then enter insert (append to next line)
+    0x08D7: 'CMDINS',   # 'I': insert text from the command line ("Itext$")
+    0x0689: 'CMDLOOP',  # '<'..'>' / 'M': repeat command group n times (loop/macro)
+    0x06AB: 'QBUFOP',   # 'Q' prefix: Q-buffer ops QP/QG/QT/QK/QX/QL
+    0x080F: 'SLEEP',    # 'Z': sleep n seconds (busy-delay loop)
+    0x08F4: 'PUTCHR',   # 'N!': put character code N straight into the file
+    0x0468: 'ENDEDIT',  # finish the current file (flush/close); shared by H/E/O
+    0x0497: 'ASKABRT',  # prompt 'ABORT (Y/N)?'; Z if confirmed
+    0x0446: 'EDNEXT',   # 'H': end this edit and start over on another file
+    0x045A: 'EDEND',    # 'E': end the edit (save) and exit
+    0x0482: 'EDORIG',   # 'O': abandon changes, return to the original file
+    0x04B3: 'EDQUIT',   # 'Q': quit -- abandon the edit (after ASKABRT)
+    # --- startup / main loop (see INIT block comment) ----------------------
+    0x0274: 'INIT',     # program initialisation; falls into the main loop
+    0x04B9: 'CMDLP',    # top-level command loop: read a line (RDLINE) -> CMDISP
+    0x2230: 'RDLINE',   # read & edit one command line from the console
+    0x274C: 'DBGFLG',   # entry/debug flag (0103 entry sets it; ^D then traps to RST 7)
+    0x271C: 'DSTDRV',   # set if the output file is on a different drive than the source
+    0x271D: 'NEWFIL',   # set when the source file did not exist ('NEW FILE')
+    # --- memory-scaled virtual-buffer tuning constants (computed at INIT) ---
+    0x2726: 'BUFLO',    # buffer low-water reserve (1024 bytes)
+    0x2728: 'BUFHI',    # buffer high-water fill target (1024 or 2048 bytes)
+    0x272D: 'IOBATCH',  # records per read-ahead / write-behind batch (8 or 16)
+    # --- Q-buffer operations (the 'Q' command; see QBUFOP block comment) ----
+    0x06DA: 'QEXEC',    # QX: run the Q-buffer contents as commands (macro)
+    0x0A2E: 'QLOAD',    # QL: load command-line text into the Q-buffer
+    0x0A3A: 'QTYPE',    # QT: type the Q-buffer to the console
+    0x0A47: 'QKILL',    # QK: clear the Q-buffer (QEND := QBEG)
+    0x0A4E: 'QGET',     # QG: copy the Q-buffer into the file at the cursor
+    0x0A5B: 'QPUT',     # QP: move lines from the file into the Q-buffer
+    0x0A43: 'QCLRNEW',  # clear the Q-buffer unless append ('/') mode is set
+    0x0A82: 'QCOPY',    # copy a span from the file into the Q-buffer, deleting it
+    0x0AA1: 'QROOM',    # ensure the Q-buffer has room ('QBUF FULL' otherwise)
+    0x0719: 'CKSTACK',  # stack-overflow guard ('STACK OVFL')
+    # --- shared block/string insert helpers --------------------------------
+    0x0C29: 'INSBLK',   # insert a BC-counted byte range at [DE] into the text
+    0x0C1E: 'INSSTR',   # insert the SRCHBUF string into the buffer at HL
+    0x0C3F: 'CPYGAP',   # copy C bytes [DE]->gap (masking bit 7), advance the pointer
+    # --- block file I/O commands (Y / W) -----------------------------------
+    0x19DF: 'YANKF',    # 'Y': read a named file in at the cursor
+    0x1A20: 'WRITEF',   # 'W': write CMDCNT lines from the cursor to a named file
+    0x0966: 'GETFCB',   # parse a [d:]name.typ from the command line into the FCB at DE
+    0x211A: 'WRBLK',    # copy 80H text bytes into SECBUF and write one record
+    # --- scroll-step paging layer (ties cursor motion to disk paging) ------
+    0x1A87: 'SCRLST',   # scroll one step: PUTCUR then page in the DIRFLG direction
+    0x1A9E: 'MKROOM',   # free buffer space by paging text to disk (called by MKGAP)
+    0x1AAE: 'PAGEWIN',  # page the window in the DIRFLG direction up to the margin
+    0x1ABE: 'PGNEED',   # CY if the active edge is within PGMARGN of the buffer end
+    0x2730: 'PGMARGN',  # paging low-water margin in 256-byte pages (read x256 via 272F)
 }
 
 LINE_COMMENTS = {}
@@ -225,12 +433,347 @@ BLOCK_COMMENTS = {
     0x119F: ("KEYDISP -- edit-mode keystroke dispatcher.  Reads the next key into\n"
              "CURKEY (269F).  7FH -> RUBOUT; >=20H (printable) -> INSCHR; else the\n"
              "key (00..1FH) indexes VKTAB and the handler is entered via PCHL."),
-    0x11C5: ("VKTAB -- control-key handler table, one word per key ^@..^_ (00..1FH),\n"
-             "indexed by KEYDISP.  Some keys share a handler: ^S=^H, ^L=^D, ^V=^@,\n"
-             "^]=^P.  Handlers are labelled KEY<key> by their control character."),
+    0x11C5: ("VKTAB -- video-mode control-key handler table: one word per key\n"
+             "^@..^_ (00..1FH), dispatched by KEYDISP.  Printable keys (>=20H) go\n"
+             "to INSCHR and 7FH to RUBOUT instead.  Functions per WM.HLP:\n"
+             "  ^E  cursor up line      ^X  cursor down line\n"
+             "  ^S  cursor left char    ^D  cursor right char   (^S=^H, ^D=^L)\n"
+             "  ^A  cursor left word    ^F  cursor right word\n"
+             "  ^B  cursor right/left line (end/start)   ^Q  cursor right to tab\n"
+             "  ^^  cursor top/bottom of screen\n"
+             "  ^W  file down 1 line    ^Z  file up 1 line\n"
+             "  ^R  file down a screen  ^C  file up a screen\n"
+             "  RUB del char left       ^G  del char right\n"
+             "  ^\\  del word left        ^T  del word right\n"
+             "  ^U  del to line start   ^K  del to line end     ^Y  del whole line\n"
+             "  ^I  put TAB in file     ^N  put CRLF in file (open line)\n"
+             "  ^O  insert mode on/off  ^P  put next char in file (^]=^P)\n"
+             "  ^M  carriage return     ^J  display help (WM.HLP)\n"
+             "  ESC exit video mode\n"
+             "  ^@  do next char 4x     ^V  echo next char(s) to video\n"
+             "(^@ and ^V are handled in the keyboard-input layer; KEYAT is their\n"
+             "no-op fallthrough.  Handlers are labelled KEY<key> by control char.)"),
+
+    # === BDOS access layer ==================================================
+    0x1FD9: ("BDOSC -- call BDOS with the 1-byte function number stored inline\n"
+             "immediately after the CALL, returning the BDOS result in A.  Uses\n"
+             "the return address as a pointer to read the function byte, then RETs\n"
+             "past it (so the inline byte is data, declared via INLINE_CALLS).  The\n"
+             "caller must have already set the DMA address.  BDOSFN (1FD0) is the\n"
+             "common wrapper: it first sets the DMA to the default 80H (its own\n"
+             "inline fn 1AH) and then falls into BDOSC for the caller's function.\n"
+             "Inline fn bytes seen at the direct BDOSC sites: 00H exit-to-CP/M,\n"
+             "1AH set-DMA, 14H read-seq, 15H write-seq, 1EH/19H (drive setup)."),
+
+    # === Virtual buffer / disk model ========================================
+    0x1B0C: ("WordMaster edits files larger than RAM by keeping only a WINDOW of\n"
+             "the file in memory; the rest lives on disk.  The window is the gap\n"
+             "buffer (TXTBEG..GAPBEG [gap] GAPEND..TXTEND, inside TXTBUF..BUFEND).\n"
+             "Two disk sides feed it:\n"
+             "  * input  -- the source file (FCB 005C; flag 005B) and the backup\n"
+             "              file (BAKFCB; flag BAKRDY) are read forward into the\n"
+             "              TXTEND side as the cursor advances (PAGEIN/READAH).\n"
+             "  * output -- text that scrolls off the TXTBEG side is written\n"
+             "              forward to OUTFCB (PAGEOUT/SPILL).  Because OUTFCB is\n"
+             "              addressed by absolute record number (SETREC), scrolling\n"
+             "              back up can re-read it (REWIND).\n"
+             "All transfers are 128-byte records via the random-record engine\n"
+             "(SETREC), which re-derives the extent+CR from FCB+22/23 each call so\n"
+             "the files can be seeked.  DIRFLG picks the direction (PAGEDIR).\n\n"
+             "PAGEOUT -- spill one 128-byte sector at TXTBEG to OUTFCB and bump\n"
+             "TXTBEG by 128, freeing RAM at the bottom.  L1D73 guards so the gap is\n"
+             "never written; the OUTREC/26CD compare skips rewriting a record that\n"
+             "REWIND had pulled back in."),
+    0x1B7E: ("PAGEIN -- read one input record in at the TXTEND side, growing the\n"
+             "in-RAM window forward.  The source/backup record-position marks\n"
+             "(2722/2724) choose which file to pull from; at EOF the final short\n"
+             "sector is staged (STAGSEC) and TXTEND set just past it."),
+    0x1B40: ("FLUSHTX -- collapse the gap (PUTHOLE to BUFEND) and PAGEOUT every\n"
+             "remaining text sector to OUTFCB.  Used by SAVCLO when finishing a file."),
+    0x1D51: ("SAVCLO -- finalise the output file: FILLBUF/FLUSHTX all remaining\n"
+             "text out to OUTFCB, write the last partial sector (STAGSEC + WRRECP),\n"
+             "then CLOSEF.  (The .BAK rename happens later in the file-finish path.)"),
+    0x1CC1: ("REWIND -- when scrolling back toward the start of the file, re-read\n"
+             "the sectors previously spilled to OUTFCB (by random record, stepping\n"
+             "backward) and prepend them at TXTBEG.  Enabled only when 26AA marks\n"
+             "that text has actually been written out."),
+    0x1C76: ("RDIN -- read the next input record into [HL].  Prefers the backup\n"
+             "file (BAKFCB) while BAKRDY is set, else the source file (005C) while\n"
+             "its 005B flag is set; each flag is cleared at that file's EOF."),
+    0x1CAA: ("INRDY -- returns NZ while any input data is still unread: ORs the\n"
+             "source-has-data flag (005B) with the backup-has-data flag (BAKRDY)."),
+
+    # === Random-record disk engine ==========================================
+    0x2167: ("SETREC -- prepare an FCB (in DE) for the next record I/O.  Reads the\n"
+             "absolute record number from FCB+22/23, splits it into extent (high\n"
+             "bits) and current-record CR (low 7 bits); if that extent differs from\n"
+             "the open one it closes the old extent and opens (read) or creates\n"
+             "(write) the new.  Sets CR and the DMA address (= HL on entry).  B!=0\n"
+             "selects write/create mode; B==0 read mode returns CY if the record is\n"
+             "absent.  RECINC/RECDEC bump the FCB+22/23 record number by +/-1."),
+    0x1BEB: ("STAGSEC -- copy a short final record out of the text buffer into\n"
+             "SECBUF and pad the tail with 1AH (^Z / CP/M EOF), so a partial line\n"
+             "can be written as a full 128-byte sector.  A = number of valid bytes."),
+    0x1C8F: ("CLNSEC -- post-process a freshly read 80H-byte input sector at HL:\n"
+             "mask off bit 7 of each byte (clear parity / WordStar soft markers)\n"
+             "and stop at the first 1AH (^Z), returning the live byte count in A."),
+
+    # === Gap-buffer management ==============================================
+    0x1E49: ("PUTHOLE -- move the gap so it begins at address DE.  Validated to lie\n"
+             "within the buffer-pointer set (QBEG..L2744); shifts the affected\n"
+             "boundary pointers and slides text across the gap.  FATAL 'PUTHOLE\n"
+             "ERR' if DE is out of range."),
+    0x0BAC: ("PUTGAP -- the low-level insert: ensure a free gap byte (GAPRSV),\n"
+             "store the character in A at the gap, then advance and record GAPBEG\n"
+             "(updating the file-record position map via 1D9B)."),
+    0x0C68: ("MKGAP -- enlarge the gap when it is empty: first try relocating text\n"
+             "(PUTHOLE); if the buffer is full, PAGEOUT text to disk to free RAM.\n"
+             "FATAL-style 'MEM FULL' (via 0534) only if no room can be made."),
+    0x186E: ("RGET0 / RGET / RPEEK -- the right-hand (after-cursor) text scan, the\n"
+             "mirror of PEEKL on the left.  RGET0 sets HL to the first char past\n"
+             "the gap (GAPEND) and BC to the count up to TXTEND.  RGET returns the\n"
+             "next char and, when BC is exhausted, pages more input in (1C0B) and\n"
+             "recomputes the count; carry marks true end-of-text.  RPEEK does a\n"
+             "fresh RGET0+RGET; RPEEKX additionally drops the caller's return on\n"
+             "EOF to abort the edit command (as 0C14 does for PEEKL)."),
+
+    # === Buffer layout pointers / FCBs ======================================
+    0x2731: ("Buffer-partition pointer array (each a 16-bit address into the text\n"
+             "buffer).  At init all are set to BUFBASE (= TXTBUF) with a 0 sentinel\n"
+             "written at TXTBUF and TXTBAS = TXTBUF+1:\n"
+             "  BUFBEG(2731) | QBEG(2733)..QEND(2735) scratch/^Q buffer | L2737 |\n"
+             "  TXTBAS(2739) | TXTBEG..GAPBEG [gap] GAPEND..TXTEND | free | BUFEND\n"
+             "PUTHOLE and the free-space accounting (1E95) walk this array.  The ^Q\n"
+             "scratch buffer grows from QBEG; QEND=QBEG means it is empty ('QBUF\n"
+             "FULL' / 'MEM SHORTAGE, TRY CLEARING QBUF' guard its size)."),
+    0x26AB: ("OUTFCB -- FCB for the output file (the new version).  Initialised as a\n"
+             "copy of the source FCB at 005C; spilled text is written here and, on\n"
+             "save, it is closed and renamed over the original (the original\n"
+             "becoming WMBACKUP$$$ / .BAK)."),
+
+    # === BIOS / console primitives ==========================================
+    0x23C7: ("BIOSC -- call a BIOS routine through the warm-boot vector.  LHLD\n"
+             "0001H gives WBOOT (= BIOS base + 3); adding the offset in A and\n"
+             "PCHL-ing reaches CONST (A=3 -> base+6), CONIN (A=6 -> base+9) or\n"
+             "CONOUT (A=9 -> base+0CH).  C carries the char for CONOUT.  KBDIN\n"
+             "(CONIN, flags a ^C into BRKFLG), KBDST (CONST) and CONO (CONOUT)\n"
+             "wrap it.  POLLBRK yields to type-ahead / ^C-break inside long loops."),
+    0x2567: ("PUTCC -- output the char in A and advance the tracked screen position.\n"
+             "Sends it via OUTCHR (which records it in LASTCH) then TRKPOS updates\n"
+             "CURCOL/CURROW (CR resets the column, LF advances the row, clamping at\n"
+             "the screen bottom).  OUTCH (01EF) / OUTCH0 (2592) are the raw path\n"
+             "used by the escape-sequence emitters, with no position tracking.\n"
+             "(CONOUT at 24FC is the higher-level path with ESC/DEL translation.)"),
+
+    # === Terminal escape / cursor-addressing layer ==========================
+    0x0180: ("CLRHOM / SETXY / HOME -- the terminal output layer (ANSI/VT100 here;\n"
+             "patched for other terminals at install).  CLRHOM clears the screen\n"
+             "(ESC[2J) and homes; HOME sends ESC[1;1H; SETXY emits ESC[<L+1>;<H+1>H\n"
+             "to address the cursor (HL packs H=column, L=row).  CLS clears, resets\n"
+             "CURROW and waits PADDLY; GOROW addresses a row only when it changed,\n"
+             "then waits a per-move pad.  The pad counts come from L01C1 (=0EFH) and\n"
+             "L01C2 (=01H) -- bytes of the 'CALL OUTCH' at HOME, reused as constants."),
+    0x020B: ("GOROW -- position the cursor to the screen row whose value is in HL.\n"
+             "Returns immediately if it already equals CURROW; otherwise stores HL\n"
+             "to CURROW, emits the SETXY escape, waits the per-move pad delay, and\n"
+             "polls input (GETKEY) before returning.  GOSAV enters it with SAVROW."),
+
+    # === High-level display =================================================
+    0x0EE5: ("PUTCUR -- move the edit cursor to the buffer address in DE by sliding\n"
+             "the gap to it.  DE is range-checked (TXTBEG..TXTEND, never inside the\n"
+             "gap) and then the gap is shifted left (1E28, target <= GAPBEG) or\n"
+             "right (1E05, target >= GAPEND) so GAPBEG/GAPEND straddle DE.  FATAL\n"
+             "'PUTCUR ERR' on an out-of-range address."),
+    0x0F2B: ("REFRESH -- repaint the edit window and reposition the cursor.  Flow:\n"
+             "SCRINIT ensures the screen is set up; DRWFLAG reads the up-to-date\n"
+             "flags; a set DSPADJ triggers SCRLFIX; LAYOUT places the visible lines\n"
+             "(scrolling so the cursor row fits).  If SCRNOK is clear it CLS-es and\n"
+             "streams characters from the buffer (17FA / RGET) through CONOUT line\n"
+             "by line, then sets SCRNOK.  If CURLOK is clear it walks the cursor\n"
+             "line and repositions; it finishes with GOSAV and the insert-mode\n"
+             "indicator, setting CURLOK.  RPOLL is consulted throughout so pending\n"
+             "type-ahead can cut a slow repaint short."),
+
+    # === REFRESH layout / scroll engine =====================================
+    0x10F7: ("VIDEO -- enter WordMaster's full-screen (video) edit mode (the 'V'\n"
+             "command).  Sets TXTROWS = SCRNHT-2 and WINROW = TXTROWS/4 (the cursor\n"
+             "starts a quarter down), REFRESHes, then loops one keystroke at a time\n"
+             "(loop top 1125): read a key (WAITKEY) into CURKEY and dispatch it via\n"
+             "VKTAB / INSCHR / RUBOUT.  An auto-repeat machine speeds a held key:\n"
+             "REPACC ramps 1 -> 4 -> 10H -> 40H, and PREVKEY remembers the last key\n"
+             "so a repeat can be detected.  Exits video mode on the appropriate key."),
+    0x1728: ("MEASURE -- walk the buffer around the cursor and compute where every-\n"
+             "thing lands on screen, filling the layout-snapshot variables read by\n"
+             "REFRESH and the scroll commands.  Driven by WINROW (the cursor line's\n"
+             "row in the window) and MEASCUR (the cursor's row/column within its\n"
+             "line).  It also bumps the PAGEOUT write-limit (L2745) up to the\n"
+             "window top so visible text is never spilled to disk.\n"
+             "The snapshot vars it writes are left as Lxxxx (verified roles, names\n"
+             "withheld to avoid over-precision):\n"
+             "  2687 -- screen rows from the cursor line to the window bottom\n"
+             "  2689 -- buffer address of the last visible char (window bottom)\n"
+             "  268B -- buffer address of the first after-cursor char shown\n"
+             "  268D -- row offset of the window's top line\n"
+             "  2691 -- cursor line's start screen position (fed to GOROW)\n"
+             "  2695 -- measured cursor row/col; 2693 keeps its previous value so\n"
+             "          REFRESH can tell when the cursor row changed (-> reposition)"),
+    0x1674: ("LAYOUT -- run MEASURE and, if the cursor line does not fit, scroll\n"
+             "the window (adjusting WINROW) until it does, then clear REDRAW.  FATAL\n"
+             "'FILE LINE LONGER THAN ENTIRE SCRN ???' if a single line is taller\n"
+             "than the whole window.  REDRAWQ is the 'only if REDRAW set' wrapper."),
+    0x16F0: ("SCRLFIX -- reconcile WINROW after an edit left the cursor off-window:\n"
+             "while WINROW is negative pull the view back (RPEEK / move up), then\n"
+             "MEASURE until the cursor line fits.  Invoked by REFRESH when DSPADJ\n"
+             "was set."),
+    0x105D: ("RPOLL -- during a repaint, scan the type-ahead buffer (25B7/25B9) and\n"
+             "build a bit-mask (via the table at 10D6, keyed by REPACC / CURKEY /\n"
+             "INSMOD / SAVROW) of which repaint phases may be skipped because a\n"
+             "relevant key is already pending -- so a slow redraw yields promptly."),
+    0x249A: ("STEPPOS -- advance the tracked screen position (CURCOL, and CURROW on\n"
+             "wrap) for one scanned character: printables and tabs advance the\n"
+             "column, wrapping to the next row at SCRNWID; CR/LF reset/advance the\n"
+             "row.  Used by MEASURE/MEASCUR to lay text out without emitting it."),
+    0x18E3: ("SCRINIT -- when auto-config is enabled (the L2749 gate is 0), read the\n"
+             "byte at absolute address F7FFH and, if it differs from the cached\n"
+             "TERMID, reconfigure: bit 0 picks 80- vs 40-column (SCRNWID), bit 1\n"
+             "picks 24- vs 12-row (SCRNHT; TXTROWS=SCRNHT-2), set CLREOL, clear the\n"
+             "screen, and cache the byte in TERMID.\n"
+             "F7FFH is a MEMORY location (LDA, never written by WM), above the\n"
+             "WM.COM image up in the CP/M system / high-RAM area, so it is supplied\n"
+             "by the host -- most likely a memory-mapped video/terminal config\n"
+             "register, or a byte planted by the BIOS/installer, on the particular\n"
+             "system this copy was set up for.  WM issues no IN/OUT at all, so this\n"
+             "(with the FFFD RAM-presence probe run at startup) is the only fixed\n"
+             "absolute address it touches outside its own image.  L2749 is derived\n"
+             "at startup from a config byte (01BD), that FFFD probe, and the CP/M\n"
+             "IOBYTE (0003H); ordinary serial-terminal systems leave it nonzero,\n"
+             "skipping auto-config and using the install-patched SCRNHT/SCRNWID."),
+    0x18B4: ("WAITKEY -- return the next keystroke, calling REFRESH to repaint the\n"
+             "screen while no key is available (POLLKEY is the non-blocking probe)."),
+
+    # === Command-mode interpreter ===========================================
+    0x0541: ("CMDISP -- WordMaster's command-mode interpreter (the line-editor\n"
+             "side; 'V' switches to full-screen VIDEO mode).  CMDINI resets the\n"
+             "scan limits, then each command is read with CGETU and dispatched.\n"
+             "Most commands take an optional [+/-][count|'#'] prefix parsed by CNUM\n"
+             "into CMDCNT / DIRFLG ('#' = 65535/whole file, '-' = backward).\n"
+             "Command letters (per WM.HLP):\n"
+             "  C move chars (CHRPOS)   D delete chars (DELLN/DELTO)\n"
+             "  L move lines (GOLINE)   K kill lines    T type lines\n"
+             "  P move/type pages       @ move lines+type 1   B move top/bottom\n"
+             "  I/A insert/append (CMDINS/APPEND)   <..>/M loop or macro (CMDLOOP)\n"
+             "  F/N find short/long (FIND/FINDA)    S/R subst short/long (SUBS/SUBSA)\n"
+             "  Q Q-buffer ops (QBUFOP)  Z sleep (SLEEP)   N! put char (PUTCHR)\n"
+             "  Y yank/read file         W write lines to file\n"
+             "  V enter video   H/E/O/Q end-restart/end/orig/quit   ^Q help   ; comment\n"
+             "The dispatch ladder is at 0556..0624; '/' before F/N/S/R sets the\n"
+             "exit-if-not-found option flag L275E.  The loop body is at 0636/054E."),
+    0x091A: ("RDSTR -- copy a delimiter-terminated string from the command line\n"
+             "into SRCHBUF, translating the escapes ^N (0EH) -> CR,LF and ^Y (19H)\n"
+             "-> ESC, and recording the length in SRCHLEN.  RDSTR reads the search\n"
+             "string (via CMDPTR); RDSTR2 reads the replacement (via L2752)."),
+
+    # === Find / substitute engine ===========================================
+    0x0CBD: ("Find / substitute engine.  The pattern lives in SRCHBUF; DIRFLG\n"
+             "picks the scan direction.  Layers:\n"
+             "  FINDB  -- one search within the in-RAM window; MATCHF (forward) or\n"
+             "            MATCHB (backward) locate the pattern, then PUTCUR moves\n"
+             "            the cursor to the hit.  CY if not found in the window.\n"
+             "  SUBB   -- FINDB, then splice the replacement string into the gap.\n"
+             "  FIND/SUBS (F,S)  -- retry FINDB/SUBB after paging one window in.\n"
+             "  FINDA/SUBSA (N,R) -- loop over the whole file, scrolling the window\n"
+             "            (1A87) until a hit or end-of-file (then flag 'not found').\n"
+             "MATCHF/MATCHB walk the text with SCANF/SCANB (which find the next\n"
+             "candidate first char) and compare the rest through WCMATCH so search\n"
+             "wildcards work.  GOLINE (line moves) and CHRPOS (char moves) reuse\n"
+             "SCANF/SCANB and feed PUTCUR for the C/D/L cursor commands."),
+    0x0EAB: ("WCMATCH -- match one search wildcard against the text byte at [HL].\n"
+             "Per WM.HLP (showing the key typed into the search string):\n"
+             "  01H (^A) matches ANY character;\n"
+             "  13H (^S) matches a SEPARATOR -- any non-alphanumeric char (ISALNUM);\n"
+             "  0FH (^O) matches NOT the following pattern byte (^OX = 'not X').\n"
+             "Returns Z on a match.  Ordinary (>=20H) pattern bytes are compared\n"
+             "verbatim by the caller; ^N/^Y in a key are pre-translated to CRLF/ESC."),
+    0x0E04: ("GOLINE -- move CMDCNT lines from the cursor: forward (DIRFLG>=0) it\n"
+             "scans for newlines with NLFWD, backward with NLBACK, paging the\n"
+             "buffer window as the scan runs off either end.  Returns the target\n"
+             "buffer address; the L/move-line commands hand it to PUTCUR."),
+
+    # === Startup / main loop ================================================
+    0x0274: ("INIT -- program initialisation, entered from START: 0100 -> 0269 is\n"
+             "the normal entry; 0103 -> 0260 is the debug entry (sets DBGFLG so the\n"
+             "command-mode ^D traps to RST 7).  Steps: save the stack (SAVSP) for\n"
+             "ABORT; print the sign-on BANNER; sanity-check the CP/M version via the\n"
+             "BIOS area; set the screen-config gate L2749 and run SCRINIT; point all\n"
+             "the buffer pointers at BUFBASE (BUFBEG, empty QBEG/QEND, TXTBAS and\n"
+             "TXTBEG..TXTEND), with a 0 sentinel at BUFBASE; zero the work-variable\n"
+             "area (TXTROWS..2730); set BUFEND from the BDOS top-of-TPA at 0006H\n"
+             "(FATAL 'NOT ENOUGH MEM' if the buffer would be too small).  It then\n"
+             "derives the memory-scaled paging-tuning constants from the buffer\n"
+             "size: BUFLO (1024 reserve), BUFHI (1024/2048 fill target), IOBATCH\n"
+             "(8/16 records per batch) and the scratch counts L272B/L272C(=8)/L272E\n"
+             "(=2*L272B)/L2730(=max(L272B,8)) used by SPILL/READAH arithmetic.\n"
+             "Finally it builds the FCBs (OUTFCB = copy of the source FCB at 005C,\n"
+             "BAKFCB = WMBACKUP$$$, DSTDRV if the output drive differs), opens the\n"
+             "source (NEWFIL + 'NEW FILE' if absent), FILLBUFs the start of the\n"
+             "file, and drops into CMDLP."),
+    0x04B9: ("CMDLP -- the top-level command loop.  Reloads the stack from SAVSP (so\n"
+             "any ABORT lands back here), re-pushes itself as the return address,\n"
+             "checks for a pending ^C (CKBRK), CMDINI-resets the scan window, prompts\n"
+             "with '*', reads a command line with RDLINE, and runs it via CMDISP --\n"
+             "looping until an end/quit command (EDEND/EDQUIT/...) returns to CP/M."),
+
+    # === Q-buffer operations ================================================
+    0x06AB: ("QBUFOP -- the 'Q' command: operations on the Q-buffer, a SECOND gap\n"
+             "buffer (QBEG..QEND, with QEND as its gap/insertion point) used for\n"
+             "block move/copy, repeated text and macros.  The next letter selects\n"
+             "the operation (a leading CMDCNT and a '/' append flag still apply):\n"
+             "  QP (QPUT)  put CMDCNT lines into the Q-buffer, deleting from the file\n"
+             "  QG (QGET)  copy the Q-buffer into the file at the cursor\n"
+             "  QL (QLOAD) load the command-line text$ into the Q-buffer\n"
+             "  QT (QTYPE) type the Q-buffer to the console\n"
+             "  QK (QKILL) clear the Q-buffer (QEND := QBEG)\n"
+             "  QX (QEXEC) run the Q-buffer contents as commands (macro), CMDCNT x\n"
+             "Without '/', QP/QL first clear the buffer (QCLRNEW); with '/' they\n"
+             "append.  QPUT/QLOAD grow the Q-buffer through the same gap machinery\n"
+             "as the text (MKGAP, then INSSTR / INSBLK / CPYGAP), guarded by QROOM\n"
+             "('QBUF FULL').  QEXEC feeds QBEG to CMDISP under a CKSTACK guard, so a\n"
+             "runaway macro raises 'STACK OVFL' rather than crashing."),
+
+    # === Block file I/O (Y / W commands) ====================================
+    0x19DF: ("YANKF / WRITEF -- the Y and W commands move blocks between the edit\n"
+             "buffer and a separate named file (GETFCB parses [d:]name.typ from the\n"
+             "command line into AUXFCB).  YANKF (Y) opens the file and reads it\n"
+             "record by record into SECBUF, cleaning each (CLNSEC) and splicing it\n"
+             "in at the cursor (INSBLK) -- 'FILE NOT FOUND' if it can't be opened.\n"
+             "WRITEF (W) walks CMDCNT lines from the cursor (GOLINE), writing full\n"
+             "128-byte records with WRBLK, scrolling the window with SCRLST as it\n"
+             "goes, then flushes the final partial sector (STAGSEC) and closes."),
+
+    # === Scroll-step paging layer ===========================================
+    0x1A87: ("SCRLST -- advance the editing window by one step and keep the cursor\n"
+             "placed: poll for ^C, move the cursor to HL (PUTCUR), and -- if the\n"
+             "CMDCNT step counter is not yet exhausted -- page the window in the\n"
+             "current direction via PAGEDIR (REWIND backward, FILLBUF forward).\n"
+             "This is what lets a whole-file search (FINDA/SUBSA) or a block write\n"
+             "(WRITEF) sweep past the in-RAM window into the rest of the file."),
+    0x1A9E: ("MKROOM -- free space in the text buffer when the gap is exhausted\n"
+             "(MKGAP calls it): depending on DIRFLG it SPILLs text out the bottom\n"
+             "and/or READAHs the far side, returning NC once room exists.  PAGEWIN\n"
+             "is the search-time counterpart -- it pages the window in the DIRFLG\n"
+             "direction while PGNEED reports the active edge (TXTBEG backward,\n"
+             "GAPEND forward) is still within PGMARGN (PGMARGN*256 bytes, read as\n"
+             "the word at L272F) of the buffer end."),
 }
 
-FORCE_NUMERIC = set()
+# Instruction addresses whose MVI A,/CPI immediate is a NUMBER, not a console
+# character, so it must not be rendered as a 'c' literal (see CHAR_EQUS).
+FORCE_NUMERIC = {
+    0x02A5,     # CPI 64H -- CP/M version check (100), not 'd'
+    0x0362,     # CPI 64H -- memory-size test (100 pages), not 'd'
+    0x190C,     # MVI A,50H -- screen width 80, not 'P'
+    0x1911,     # MVI A,28H -- screen width 40, not '('
+}
 
 # --- Build the region map from the trace -----------------------------------
 _data = disasm.load_image()
