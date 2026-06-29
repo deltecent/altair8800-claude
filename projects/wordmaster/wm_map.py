@@ -211,8 +211,8 @@ LABELS = {
     0x1B0C: 'PAGEOUT',  # spill one text sector (at TXTBEG) to OUTFCB; TXTBEG += 128
     0x1ADD: 'SPILL',    # write-behind: PAGEOUT a batch of sectors to free RAM
     0x1B40: 'FLUSHTX',  # write ALL buffered text out to OUTFCB
-    0x1B7E: 'PAGEIN',   # read one input record in at TXTEND; TXTEND grows
-    0x1B5E: 'READAH',   # read-ahead: PAGEIN a batch of sectors
+    0x1B7E: 'PAGEBOT',   # evict the window's bottom (TXTEND) sector to the input side; TXTEND-=128
+    0x1B5E: 'SPILLB',   # evict a batch of bottom sectors (mirror of SPILL)
     0x1C4D: 'FILLBUF',  # top up the buffer from the input file(s)
     0x1CC1: 'REWIND',   # re-read previously-spilled text back from OUTFCB (scroll up)
     0x1D51: 'SAVCLO',   # FLUSHTX + write final partial sector + close OUTFCB
@@ -543,7 +543,7 @@ LABELS = {
     0x1E4C: 'MOVGAP',   # move the gap to address DE (PUTHOLE body, no register save)
     0x21A0: 'SETRCR',   # SETREC: extent already open -> set CR and DMA
     0x2745: 'WRLIM',    # PAGEOUT write limit (don't spill text above this point)
-    0x2747: 'RDLIM',    # PAGEIN read limit (partner of WRLIM)
+    0x2747: 'RDLIM',    # PAGEBOT read limit (partner of WRLIM)
     0x06E5: 'QXLOOP',   # QX macro replay loop: run the Q-buffer through CMDISP once
     0x06F8: 'QXNEXT',   # restore the count and repeat the QX macro CMDCNT times
     0x070E: 'QXERR',    # ' QX?' macro error
@@ -818,9 +818,9 @@ LOCAL_DESCS = {
     0x1B2B: "write a fresh output record; bump OUTREC",
     0x1B38: "advance TXTBEG past the spilled sector",
     0x1B55: "flush loop: PAGEOUT until done",
-    0x1B6F: "read-ahead batch loop (PAGEIN each)",
+    0x1B6F: "evict-batch loop (PAGEBOT each)",
     0x1B7A: "read-ahead done",
-    0x1B96: "PAGEIN: step back one sector at TXTEND",
+    0x1B96: "PAGEBOT: step back one sector at TXTEND",
     0x1B9B: "check the read limit",
     0x1BA5: "read from the source file if its record is due",
     0x1BBD: "else read / recycle from the backup file",
@@ -1064,7 +1064,7 @@ BLOCK_COMMENTS = {
              "Two disk sides feed it:\n"
              "  * input  -- the source file (FCB 005C; flag 005B) and the backup\n"
              "              file (BAKFCB; flag BAKRDY) are read forward into the\n"
-             "              TXTEND side as the cursor advances (PAGEIN/READAH).\n"
+             "              TXTEND side as the cursor advances (FILLBUF).\n"
              "  * output -- text that scrolls off the TXTBEG side is written\n"
              "              forward to OUTFCB (PAGEOUT/SPILL).  Because OUTFCB is\n"
              "              addressed by absolute record number (SETREC), scrolling\n"
@@ -1076,10 +1076,11 @@ BLOCK_COMMENTS = {
              "TXTBEG by 128, freeing RAM at the bottom.  L1D73 guards so the gap is\n"
              "never written; the OUTREC/26CD compare skips rewriting a record that\n"
              "REWIND had pulled back in."),
-    0x1B7E: ("PAGEIN -- read one input record in at the TXTEND side, growing the\n"
-             "in-RAM window forward.  The source/backup record-position marks\n"
-             "(2722/2724) choose which file to pull from; at EOF the final short\n"
-             "sector is staged (STAGSEC) and TXTEND set just past it."),
+    0x1B7E: ("PAGEBOT -- evict the window's bottom (TXTEND-side) sector back to the\n"
+             "input side; the mirror of PAGEOUT.  If the sector still aligns with\n"
+             "the original it is just un-read (rewind the source); otherwise it is\n"
+             "written to WMBACKUP$$$ -- the SRCREC/BAKREC marks decide which.  Then\n"
+             "TXTEND -= 128.  At EOF the final short sector is staged (STAGSEC)."),
     0x1B40: ("FLUSHTX -- collapse the gap (PUTHOLE to BUFEND) and PAGEOUT every\n"
              "remaining text sector to OUTFCB.  Used by SAVCLO when finishing a file."),
     0x1D51: ("SAVCLO -- finalise the output file: FILLBUF/FLUSHTX all remaining\n"
@@ -1316,7 +1317,7 @@ BLOCK_COMMENTS = {
              "derives the memory-scaled paging-tuning constants from the buffer\n"
              "size: BUFLO (1024 reserve), BUFHI (1024/2048 fill target), IOBATCH\n"
              "(8/16 records per batch), PGSCALE and PGSCAL2 (=2*PGSCALE) used by\n"
-             "SPILL/READAH arithmetic, PGMARGN (=max(PGSCALE,8)) and the write-only\n"
+             "SPILL/SPILLB arithmetic, PGMARGN (=max(PGSCALE,8)) and the write-only\n"
              "L272C(=8).\n"
              "Finally it builds the FCBs (OUTFCB = copy of the source FCB at 005C,\n"
              "BAKFCB = WMBACKUP$$$, DSTDRV if the output drive differs), opens the\n"
@@ -1396,8 +1397,9 @@ BLOCK_COMMENTS = {
              "This is what lets a whole-file search (FINDA/SUBSA) or a block write\n"
              "(WRITEF) sweep past the in-RAM window into the rest of the file."),
     0x1A9E: ("MKROOM -- free space in the text buffer when the gap is exhausted\n"
-             "(MKGAP calls it): depending on DIRFLG it SPILLs text out the bottom\n"
-             "and/or READAHs the far side, returning NC once room exists.  PAGEWIN\n"
+             "(MKGAP calls it): depending on DIRFLG it SPILLs the top edge to\n"
+             "OUTFCB and/or SPILLBs the bottom edge to the input side, returning NC\n"
+             "once room exists.  PAGEWIN\n"
              "is the search-time counterpart -- it pages the window in the DIRFLG\n"
              "direction while PGNEED reports the active edge (TXTBEG backward,\n"
              "GAPEND forward) is still within PGMARGN (PGMARGN*256 bytes, read as\n"
@@ -1425,10 +1427,10 @@ BLOCK_COMMENTS = {
              "(the batch size scaled from PGSCAL2 / IOBATCH).  Stops early with carry\n"
              "when PAGEOUT can write no further (the gap / still-visible-text limit,\n"
              "CKWRLIM).  MKROOM calls SPILL when the gap runs dry."),
-    0x1B5E: ("READAH -- read-ahead a batch of input records onto the TXTEND side so\n"
-             "the window holds more text after the cursor: PAGEIN one record, then\n"
-             "IOBATCH-1 more.  Larger machines (bigger IOBATCH) read further ahead,\n"
-             "so forward motion crosses fewer disk boundaries."),
+    0x1B5E: ("SPILLB -- evict a whole batch of bottom (TXTEND-side) sectors via\n"
+             "PAGEBOT; the mirror of SPILL.  It pushes several KB of after-cursor\n"
+             "text back to the input side at once, so a backward scroll (or a gap\n"
+             "that needs room) frees RAM in one go rather than a sector at a time."),
     0x1C4D: ("FILLBUF -- top the in-RAM window up from the input file(s).  Reserves\n"
              "free space (RESVBUF, up to BUFHI), then reads records (RDIN) onto the\n"
              "TXTEND side, cleaning each (CLNSEC), until the reserve is filled or the\n"
@@ -1447,7 +1449,7 @@ BLOCK_COMMENTS = {
     0x1D9B: ("UPDMARK -- after the gap moves, recompute the file-record marks that\n"
              "say which records are currently in RAM: OUTREC (the TXTBEG / output-\n"
              "write side) and SRCREC / BAKREC (the GAPEND / input-read side), via\n"
-             "PTRREC + RECBASE.  PAGEOUT, PAGEIN and SETREC consult these to decide\n"
+             "PTRREC + RECBASE.  PAGEOUT, PAGEBOT and SETREC consult these to decide\n"
              "when a real disk transfer is needed versus when the data is buffered."),
     0x1D3D: ("BUFFREE / FREEREC / RESVBUF -- free-space accounting.  BUFFREE collapses\n"
              "the gap (PUTHOLE), BUFSUMs the bytes in use and subtracts from the\n"

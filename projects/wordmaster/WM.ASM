@@ -235,7 +235,7 @@ RUN:
 ;derives the memory-scaled paging-tuning constants from the buffer
 ;size: BUFLO (1024 reserve), BUFHI (1024/2048 fill target), IOBATCH
 ;(8/16 records per batch), PGSCALE and PGSCAL2 (=2*PGSCALE) used by
-;SPILL/READAH arithmetic, PGMARGN (=max(PGSCALE,8)) and the write-only
+;SPILL/SPILLB arithmetic, PGMARGN (=max(PGSCALE,8)) and the write-only
 ;L272C(=8).
 ;Finally it builds the FCBs (OUTFCB = copy of the source FCB at 005C,
 ;BAKFCB = WMBACKUP$$$, DSTDRV if the output drive differs), opens the
@@ -4290,8 +4290,9 @@ PAGEDIR:
 	JMP	FILLBUF
 
 ;MKROOM -- free space in the text buffer when the gap is exhausted
-;(MKGAP calls it): depending on DIRFLG it SPILLs text out the bottom
-;and/or READAHs the far side, returning NC once room exists.  PAGEWIN
+;(MKGAP calls it): depending on DIRFLG it SPILLs the top edge to
+;OUTFCB and/or SPILLBs the bottom edge to the input side, returning NC
+;once room exists.  PAGEWIN
 ;is the search-time counterpart -- it pages the window in the DIRFLG
 ;direction while PGNEED reports the active edge (TXTBEG backward,
 ;GAPEND forward) is still within PGMARGN (PGMARGN*256 bytes, read as
@@ -4300,11 +4301,11 @@ MKROOM:
 	LDA	DIRFLG
 	ORA	A
 	STC
-	CM	READAH
+	CM	SPILLB
 	RNC
 	CALL	SPILL
 	RNC
-	JMP	READAH
+	JMP	SPILLB
 
 ;PAGEWIN / PGNEED -- keep enough text buffered around the cursor for a
 ;search.  PGNEED returns carry while the active edge (TXTBEG scanning
@@ -4387,7 +4388,7 @@ L1B08:
 ;Two disk sides feed it:
 ;  * input  -- the source file (FCB 005C; flag 005B) and the backup
 ;              file (BAKFCB; flag BAKRDY) are read forward into the
-;              TXTEND side as the cursor advances (PAGEIN/READAH).
+;              TXTEND side as the cursor advances (FILLBUF).
 ;  * output -- text that scrolls off the TXTBEG side is written
 ;              forward to OUTFCB (PAGEOUT/SPILL).  Because OUTFCB is
 ;              addressed by absolute record number (SETREC), scrolling
@@ -4448,15 +4449,15 @@ L1B55:
 	JNC	L1B55
 	JMP	POPRET
 
-;READAH -- read-ahead a batch of input records onto the TXTEND side so
-;the window holds more text after the cursor: PAGEIN one record, then
-;IOBATCH-1 more.  Larger machines (bigger IOBATCH) read further ahead,
-;so forward motion crosses fewer disk boundaries.
-READAH:
+;SPILLB -- evict a whole batch of bottom (TXTEND-side) sectors via
+;PAGEBOT; the mirror of SPILL.  It pushes several KB of after-cursor
+;text back to the input side at once, so a backward scroll (or a gap
+;that needs room) frees RAM in one go rather than a sector at a time.
+SPILLB:
 	PUSH	B
 	PUSH	D
 	PUSH	H
-	CALL	PAGEIN
+	CALL	PAGEBOT
 	JC	POPRET
 	LDA	IOBATCH
 	MOV	B,A
@@ -4464,9 +4465,9 @@ READAH:
 	ADD	A
 	MOV	C,A
 	DCR	C
-;read-ahead batch loop (PAGEIN each)
+;evict-batch loop (PAGEBOT each)
 L1B6F:
-	CALL	PAGEIN
+	CALL	PAGEBOT
 	DCR	B
 	JZ	L1B7A
 	DCR	C
@@ -4476,11 +4477,12 @@ L1B7A:
 	ORA	A
 	JMP	POPRET
 
-;PAGEIN -- read one input record in at the TXTEND side, growing the
-;in-RAM window forward.  The source/backup record-position marks
-;(2722/2724) choose which file to pull from; at EOF the final short
-;sector is staged (STAGSEC) and TXTEND set just past it.
-PAGEIN:
+;PAGEBOT -- evict the window's bottom (TXTEND-side) sector back to the
+;input side; the mirror of PAGEOUT.  If the sector still aligns with
+;the original it is just un-read (rewind the source); otherwise it is
+;written to WMBACKUP$$$ -- the SRCREC/BAKREC marks decide which.  Then
+;TXTEND -= 128.  At EOF the final short sector is staged (STAGSEC).
+PAGEBOT:
 	LHLD	TXTEND
 	CALL	INRDY
 	JNZ	L1B96
@@ -4491,7 +4493,7 @@ PAGEIN:
 	MOV	A,D
 	CALL	STAGSEC
 	JMP	L1B9B
-;PAGEIN: step back one sector at TXTEND
+;PAGEBOT: step back one sector at TXTEND
 L1B96:
 	LXI	D,0FF80H
 	DAD	D
@@ -4723,7 +4725,7 @@ REWIND:
 	ORA	A
 	STC
 	JZ	L1CF0
-	LXI	D,READAH
+	LXI	D,SPILLB
 	LXI	H,TXTBEG
 	CALL	RESVBUF
 	LHLD	TXTBEG
@@ -4856,7 +4858,7 @@ MARKGB:
 ;UPDMARK -- after the gap moves, recompute the file-record marks that
 ;say which records are currently in RAM: OUTREC (the TXTBEG / output-
 ;write side) and SRCREC / BAKREC (the GAPEND / input-read side), via
-;PTRREC + RECBASE.  PAGEOUT, PAGEIN and SETREC consult these to decide
+;PTRREC + RECBASE.  PAGEOUT, PAGEBOT and SETREC consult these to decide
 ;when a real disk transfer is needed versus when the data is buffered.
 UPDMARK:
 	PUSH	B
@@ -6840,7 +6842,7 @@ L2744:
 WRLIM:
 	DB	7EH,0CDH	;~.
 
-;PAGEIN read limit (partner of WRLIM)
+;PAGEBOT read limit (partner of WRLIM)
 RDLIM:
 	DB	36H,27H	;6'
 

@@ -148,140 +148,106 @@ the cursor and address `HL` by extending `GAPBEG` backward or `GAPEND` forward;
 
 ## 3. Virtual-buffer management: paging the window in and out
 
-The buffer is a sliding window over the file.  Two disk sides feed it:
-
-* **input** — the original file (FCB at `005C`, "more data" flag `005B`) and
-  the backup file (`BAKFCB`, flag `BAKRDY`).  Read forward into the `TXTEND`
-  side as the cursor advances.
-* **output** — text that scrolls off the `TXTBEG` side is written forward to
-  `OUTFCB` (the new version of the file).  Because `OUTFCB` is addressed by
-  absolute record number, the window can later be re-read backward from it.
+The editing window is a few-KB slice of the file held in RAM; the rest lives on
+disk on two sides — the **output side** to the left of the cursor and the
+**input side** to the right:
 
 ```
-        on disk (output)            in RAM (window)             on disk (input)
-  +---------------------+   TXTBEG +-----------------+ TXTEND  +----------------+
-  |  already written    | <------- |  text + gap     | ------> |  not yet read  |
-  |  (re-readable via   | PAGEOUT  |                 | PAGEIN  |  (source /     |
-  |   REWIND)           | SPILL    |                 | READAH  |   backup file) |
-  +---------------------+          +-----------------+         +----------------+
+   OUTFCB (output side)  │  RAM window: text + gap  │  source + WMBACKUP$$$ (input side)
+     left of the cursor  │     where editing happens │     right of the cursor
 ```
 
-| Routine | Job |
-|---------|-----|
-| `PAGEOUT` | write one 128-byte sector at `TXTBEG` to `OUTFCB`; `TXTBEG += 128` |
-| `SPILL` | write-behind a *batch* of sectors (frees several KB at once) |
-| `PAGEIN` | read one input record onto the `TXTEND` side |
-| `READAH` | read-ahead a *batch* of input records |
-| `FILLBUF` | top the window up from input (used at startup and on demand) |
-| `REWIND` | re-read previously spilled text back from `OUTFCB` (scroll up) |
-| `FLUSHTX` | write *all* buffered text out to `OUTFCB` |
-| `SAVCLO` | flush everything + final partial sector, then close `OUTFCB` |
-| `PAGEDIR` | page in the current scroll direction (`REWIND` back / `FILLBUF` fwd) |
-| `PAGEWIN`/`PGNEED` | keep `PGMARGN` worth of text buffered around the cursor |
+As the cursor moves, sectors are **read in** at the edge it approaches and
+**evicted out** at the edge it leaves, so the window slides along the document.
+Four routines do the moving — two bring a sector *into* the window, two push one
+*out*:
 
-### Knowing what is already buffered
+|                              | reads a sector *in*                | evicts a sector *out*               |
+|------------------------------|------------------------------------|-------------------------------------|
+| **top edge** (`TXTBEG`)      | `REWIND` (from `OUTFCB`)           | `PAGEOUT` → `OUTFCB` (batch `SPILL`) |
+| **bottom edge** (`TXTEND`)   | `FILLBUF` / `RDIN` (from input)    | `PAGEBOT` → input side (batch `SPILLB`) |
 
-After every gap move, `UPDMARK` recomputes three **file-record marks** so the
-pager knows which records are currently in RAM versus on disk:
+So a forward scroll is `PAGEOUT` (evict the top) + `FILLBUF` (read the bottom); a
+backward scroll is `REWIND` (read the top) + `PAGEBOT` (evict the bottom).
+Higher-level helpers sit on top: `PAGEDIR` reads in whichever way you're
+scrolling, `MKROOM` frees gap space by evicting an edge, `PAGEWIN`/`PGNEED` keep
+`PGMARGN` of text buffered around the cursor for a search, and `FLUSHTX` /
+`SAVCLO` drain everything to `OUTFCB` at save.
 
-* `OUTREC` — the `TXTBEG` / output-write position (high-water of spilled text)
-* `SRCREC` / `BAKREC` — the `GAPEND` / input-read positions (low-water)
-
-`PAGEOUT` compares against these to skip rewriting a record that `REWIND` had
-already pulled back, and `PAGEIN` uses them to choose the source vs. backup file.
+Every transfer is one 128-byte record, addressed by an absolute record number the
+`SETREC` engine turns into a CP/M extent + record (Section 4) — which is what
+lets the window slide either way over a file far bigger than RAM.
 
 ### Why a mid-file edit is cheap
 
 Inserting or deleting in the middle of a long file would naively mean shifting
 every byte after the edit.  WordMaster never does that — there is no
-edit-in-place operation on any disk file at all.  Editing is a forward **copy**
-of the source into a fresh output file, and the edit only ever disturbs the
-small RAM window in between.
+edit-in-place operation on any disk file.  Editing is a forward **copy** of the
+original into a fresh output file, and the edit only ever disturbs the small RAM
+window in between.
 
-**The local change** is just a gap-buffer operation in RAM (`PUTGAP` to insert,
+**The local change** is a gap-buffer operation in RAM (`PUTGAP` to insert,
 `DELTO` to delete): move the gap to the cursor, then consume or grow it.
 Nothing on disk moves.
 
 **No renumbering.**  When the edited region later scrolls off the top, `PAGEOUT`
-*appends* it to `OUTFCB` and bumps `OUTREC`.  Adding one byte or deleting fifty
-just changes how many bytes are appended — the output is written sequentially,
-so it has no "middle" to shift.  And the input and output sides keep
-*independent* record counters (`OUTREC` versus `SRCREC`/`BAKREC`, all maintained
-by `UPDMARK`), so a size change in the document is never propagated anywhere: the
-two streams simply aren't aligned to each other.
+*appends* it to `OUTFCB`.  Adding one byte or deleting fifty just changes how
+many bytes are appended — the output is written sequentially, so it has no
+"middle" to shift.  The input and output sides keep *independent* record
+counters, so a size change in the document is never propagated anywhere; the two
+streams aren't aligned to each other.
 
-**Scrolling back over an edit.**  Because you can insert, scroll away, and come
-back before saving, the whole document is kept as a *deque* across scratch
-files, only ever appended to or read back from their **ends** — never
-overwritten in place:
+**Concretely**, type a word in the middle of a 100 KB file: the gap absorbs it in
+RAM; if the gap is full a few KB of *neighbouring* text spill to disk to make
+room — never the 90 KB beyond the edit.  The cost is a handful of 128-byte
+transfers, independent of file size or where in the file you are.
+
+What this leaves open is how an edit *survives* scrolling away and back before you
+save — the job of the two scratch files.
+
+### Where each record lives
+
+The document is kept as a **deque** spread across files, only ever appended to or
+read back from its **ends** — nothing is ever overwritten in the middle:
+
+* **Left of the window = `OUTFCB`** (the `name.$$$` work file).  Scrolling forward
+  appends to it (`PAGEOUT`); scrolling back reads the last records *out* of it
+  again (`REWIND`).  So `OUTFCB` is both the eventual output file and the
+  re-readable left scratch.
+* **Right of the window = two contiguous runs:** the stretch just past the cursor
+  lives in `WMBACKUP$$$`, and the far tail still lives in the untouched original,
+  separated by a single boundary — never a scatter of "changed sectors."
+
+WordMaster tracks all of this with **three record marks** — `OUTREC` (the output
+end) and `SRCREC` / `BAKREC` (the two right-side ends) — that `UPDMARK` recomputes
+after every gap move, translating the live buffer pointers into document record
+numbers (`PTRREC`).  Two ready-flags, `BAKRDY` and the source flag (`005B`), say
+whether each right-side file still has data; `RDIN` reads `WMBACKUP$$$` before the
+source, so the nearer run is consumed first.
+
+**Routing a record needs no search and no per-sector flag.**  When `PAGEBOT`
+evicts the bottom sector it computes a single *balance* number,
 
 ```
-       left half (done)              window             right half (to do)
- +----------------------+  TXTBEG +-------------+ TXTEND +----------------------+
- |  OUTFCB (name.$$$)   | <------ | text + gap  | ------>| source   (unedited)  |
- |  append / re-read    | PAGEOUT |             | PAGEIN | WMBACKUP$$$ (edited)  |
- +----------------------+ REWIND  +-------------+  RDIN  +----------------------+
+RECBASE = (source record reached) − (backup record reached) + 7FFF
 ```
 
-* **Left half = `OUTFCB`.**  Scrolling forward appends records; scrolling back
-  reads the last records *back out* of it (`REWIND` -> `RDPREV`, decrementing
-  `OUTREC`/`TXTBEG`).  So `OUTFCB` is both the output file and the re-readable
-  left scratch.
-* **Right half = source + `WMBACKUP$$$`, kept as two *contiguous* runs.**  The
-  text just right of the window lives in `WMBACKUP$$$`; the far tail still lives
-  in the original.  When you scroll backward, `PAGEIN` pushes each sector off the
-  bottom and routes it with one balance number, `RECBASE`, against two marks —
-  there is **no per-sector "was it edited" test**:
-    * if the original can still supply that position *in place*, just *un-read*
-      it — decrement `SRCREC`, nothing is copied (the still-aligned tail);
-    * otherwise it belongs to the `WMBACKUP$$$` run — either it is **already**
-      there (step `BAKREC`) or it is **written** there now (`WRRECP`, extend
-      `BAKREC`).  Scrolling forward reads it back, `WMBACKUP$$$` before the
-      source, which is what `BAKRDY`/`BAKREC` select inside `RDIN`.
+— literally the two files' position counters — and runs it past the two marks.
+Because that coordinate moves monotonically as sectors cross the window edge, the
+comparison sorts every sector into three **contiguous** zones:
 
-So `WMBACKUP$$$` holds the *contiguous* stretch of the right side that the
-original can no longer hand back in place — edited bytes **and** any unedited
-bytes carried along with them — not a scatter of changed sectors.
+1. **still source-aligned** → the original can hand this position back in place,
+   so just *un-read* it (rewind the source); nothing is copied;
+2. **already in `WMBACKUP$$$`** → it was written there before → just step `BAKREC`;
+3. **new** → `WRRECP` writes it to `WMBACKUP$$$` and extends `BAKREC`.
 
-**Concretely**, type a word in the middle of a 100 KB file: the gap absorbs it
-in RAM; if the gap is full a few KB of *neighbouring* text spill to `OUTFCB`
-(left) or `WMBACKUP$$$` (right) to make room — never the 90 KB beyond the edit.
-The cost is a handful of 128-byte transfers, independent of file size or where
-in the file you are.
-
-**At save**, `ENDEDIT` -> `SAVCLO` runs `FLUSHTX`, draining the window and the
-remaining right-half text into `OUTFCB` in order, so `name.$$$` ends up holding
-the complete edited file as one sequential stream — then the renames swap it
-into place.
-
-### How it knows which file a record is in
-
-With text scattered across `OUTFCB`, the original, and `WMBACKUP$$$`, how does
-WordMaster know where any given record lives?  It never searches — it tracks it
-with a few counters kept in lockstep with the cursor:
-
-* **By construction it is one contiguous run.**  `WMBACKUP$$$` holds the stretch
-  of the right side the original can no longer supply *in place* (an insert or
-  delete upstream has shifted it out of step) — edited bytes and the unedited
-  bytes between them alike.  It is never a sparse set of "changed sectors", so
-  its contents are known without inspecting it.
-* **Two ready-flags** say whether each right-side file still has data: `BAKRDY`
-  for `WMBACKUP$$$` and the source-ready flag (`005B`) for the original.  `RDIN`
-  reads them in a fixed order — backup first, original second — so freshly
-  displaced edits nearest the cursor are consumed before the untouched tail.
-* **Three record marks** — `OUTREC`, `SRCREC`, `BAKREC` — pin each file's
-  read/write head to a spot in the document.  `UPDMARK` recomputes them after
-  every gap move, turning the live buffer pointers into document record numbers
-  (`PTRREC` / `RECBASE`).
-
-So when `PAGEIN` pushes a sector out it computes one balance number —
-`RECBASE` = (source record) − (backup record), biased to stay positive — and
-runs it past the two marks.  That sorts every sector into three *contiguous*
-zones: still source-aligned (rewind the original, no copy), already in
-`WMBACKUP$$$` (just step `BAKREC`), or new to it (write it).  Because the
-coordinate is monotonic the zones cannot interleave — which is exactly why the
-run is contiguous.  The read path runs the same comparison in reverse.  The
-marks *are* the index — there is no per-sector change flag and no search.
+Reading forward (`FILLBUF`) runs the same comparison in reverse.  So `WMBACKUP$$$`
+holds the contiguous stretch the original can no longer supply in place — *edited
+bytes and the unedited bytes carried along with them* — and "which file is record
+N in?" is answered by arithmetic on the marks, never by inspecting a file.  The
+split is by position/alignment, not content: the moment an insert or delete
+upstream shifts the document out of step with the original, the disturbed stretch
+moves into `WMBACKUP$$$`, while the still-aligned tail stays in the source.
 
 ### Records vs. lines
 
