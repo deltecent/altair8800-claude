@@ -110,6 +110,33 @@ LABELS = {
     0x25B5: 'KBHEAD',   # type-ahead ring write pointer (producer)
     0x25B7: 'KBTAIL',   # type-ahead ring read pointer (consumer)
     0x25B9: 'KBRING',   # type-ahead ring buffer (0 = empty slot, FFH = wrap sentinel)
+    # --- display tab-expansion history (see CONOUT block comment) -----------
+    0x25A7: 'TABPTR',   # pointer into TABHIST (reset to TABHIST on CR)
+    0x25A9: 'TABHIST',  # per-line history of each displayed tab's column width
+    0x0BB9: 'BSCHAR',   # visually erase the last displayed char (tab = many columns)
+    0x0BE0: 'BSCOL',    # erase one screen column (left, space, left)
+    0x022F: 'CURLEFT',  # move the cursor left one column
+    # --- common helpers (heavily called) -----------------------------------
+    0x0534: 'ERRMSG',   # print the inline message after the CALL, abort to CMDLP
+    0x2306: 'IPRINT',   # print the inline NUL-string after the CALL, return past it
+    0x0C14: 'PEEKLX',   # PEEKL; on edge (CY) drop caller's return (mirror of RPEEKX)
+    0x22FA: 'ISWHITE',  # Z if A is whitespace (TAB / space / LF / CR)
+    0x22F1: 'SKIPWS',   # advance HL past whitespace
+    0x064C: 'UPCASE',   # fold A (a-z) to upper case
+    0x065F: 'OPTSET',   # NZ if the '/' command option (OPTFLG) is set; A preserved
+    0x275E: 'OPTFLG',   # the '/' command option flag
+    0x081A: 'CNTDEC',   # decrement CMDCNT, then CNTTST
+    0x0828: 'CNTTST',   # Z when CMDCNT (and L271E) reach 0; also polls for break
+    0x1D9B: 'UPDMARK',  # update the disk record marks (OUTREC/SRCREC/BAKREC) after a move
+    0x14C5: 'MARKCUR',  # mark the cursor line for reposition (CURLOK := 0)
+    0x0F1D: 'PUTCERR',  # 'PUTCUR ERR' stub (bad cursor buffer address)
+    0x22CD: 'LINEPOP',  # remove the last char from the RDLINE input line
+    0x0A12: 'GETFNC',   # next filename char, upper-cased; Z at a delimiter
+    # --- line-display output (refresh-time, with clear-to-end-of-line) ------
+    0x2465: 'PUTCOL',   # COLADV then CONOUT: output a char, tracking the column
+    0x2430: 'CLREOLN',  # clear cursor->end-of-line (CLREOL escape, or pad spaces)
+    0x2421: 'PUTDSP',   # display a char during refresh, clearing to EOL as needed
+    0x241F: 'ENDLN',    # finish the current display line (enter PUTDSP with CR)
     0x246C: 'COLADV',   # advance CURCOL for the char in A (tab-aware)
     0x2684: 'CURCOL',   # current screen column
     0x24FC: 'CONOUT',   # output one char in A (with 1B->'$', 7F->'~' xlate)
@@ -503,8 +530,13 @@ BLOCK_COMMENTS = {
     0x230E: ("PUTSTR -- print the NUL-terminated string pointed to by DE, one char\n"
              "at a time via CONOUT.  Preserves PSW/HL/DE."),
     0x24E3: "CRLF -- print carriage return + line feed via CONOUT.",
-    0x24FC: ("CONOUT -- output the character in A, translating ESC (1BH) to '$'\n"
-             "and DEL (7FH) to '~' before sending."),
+    0x24FC: ("CONOUT -- display a buffer character: translate ESC->'$', DEL->'~',\n"
+             "and a control char to a '^'-prefixed pair; a TAB is expanded to spaces\n"
+             "out to the next 8-column stop.  As it goes it keeps a per-line tab\n"
+             "history: TABHIST holds the column width of each tab displayed and\n"
+             "TABPTR walks it (reset to TABHIST on CR).  BSCHAR reads that width so\n"
+             "a backspace over a tab (BSCOL erases one column; CURLEFT moves left)\n"
+             "removes exactly as many columns as the tab added."),
     0x29B8: "DECOUT -- print the value in A as unsigned decimal.",
     0x1FF4: ("OPENF -- BDOS open the FCB, then zero the FCB random-record bytes\n"
              "(FCB+22H/+23H) so the file reads from the start."),

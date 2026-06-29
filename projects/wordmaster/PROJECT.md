@@ -82,6 +82,12 @@ Named so far (all in `wm_map.py`, verified by access-site analysis):
   `OUTCH0` `OUTCHR` `PUTCC` `TRKPOS` `LASTCH` `POLLBRK` `CKBRK`
 - **Type-ahead keyboard ring**: producer `GETKEY` / consumer `GETBUF` over the
   ring `KBRING` (`KBHEAD`/`KBTAIL`); `VIDECHO` is the `^V` echo-to-video handler
+- **Display tab history**: `CONOUT` keeps `TABHIST`/`TABPTR` (per-line tab
+  widths) so `BSCHAR`/`BSCOL`/`CURLEFT` backspace over a tab by the right
+  number of columns; line output `PUTDSP`/`ENDLN`/`CLREOLN`/`PUTCOL`
+- **Common helpers**: `ERRMSG` (inline-message abort) `IPRINT` (inline string)
+  `PEEKLX` `ISWHITE` `SKIPWS` `UPCASE` `OPTSET`/`OPTFLG` `CNTDEC`/`CNTTST`
+  `UPDMARK` `MARKCUR` `PUTCERR` `LINEPOP` `GETFNC`
 - **Terminal / cursor addressing**: `OUTCH` `CLRHOM` `SETXY` `HOME` `CLS`
   `EREOL` `PADDLY` `GOROW` `GOSAV`
 - **Display**: `PUTCUR` (move cursor = slide the gap) and `REFRESH` (repaint
@@ -136,11 +142,13 @@ The virtual-buffer model (window of the file in RAM, spilled to / re-read from
 `OUTFCB`, filled from the source/backup files) is written up in the `PAGEOUT`
 block comment in `wm_map.py`.
 
-Essentially everything reachable is now named or documented.  A few cells stay
-`Lxxxx` on purpose: `269D`/`26A4`/`26A6` (vestigial, always 0 — noted at
-`L269D`), `272C` (write-only constant), `26CD` (an FCB-adjacent record base set
-by data copies, role unconfirmed), and the handful of register-snapshot
-temporaries inside the layout routines.
+Every subsystem and every routine with multiple callers is now named or
+documented.  What remains as `Lxxxx` is intentional: local jump targets inside
+already-named routines; the vestigial flags `269D`/`26A4`/`26A6` (always 0 —
+noted at `L269D`); `272C` (write-only constant); `26CD` (an FCB-adjacent record
+base, role unconfirmed); and three subtle internal helpers left unnamed rather
+than mislabeled — `L1358` (a CURLOK nudge during cursor moves), `L1DE3` (a
+disk record-number calc) and the register-snapshot temporaries in MEASURE.
 
 ## Ready prompt
 
