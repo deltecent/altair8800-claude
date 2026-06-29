@@ -58,6 +58,8 @@ CLRHOM:
 	MVI	A,'J'
 	JMP	HOME
 	DB	0H,0H	;..
+
+;emit cursor-address escape for HL (H=column, L=row)
 SETXY:
 	MVI	A,ESC
 	CALL	OUTCH
@@ -74,6 +76,8 @@ SETXY:
 	MVI	A,'H'
 	JMP	OUTCH
 	DB	0H,0H,1H	;...
+
+;initial text-buffer pointer (-> TXTBUF) set at install
 BUFBASE:
 	DB	0D5H	;.
 L01B8:
@@ -84,12 +88,18 @@ L01B8:
 ;CLREOL (the clear-to-end-of-line escape sequence, ESC [ K, FFH-term).
 SCRNHT:
 	DB	18H	;.
+
+;screen width in columns (here 50H = 80)
 SCRNWID:
 	DB	50H	;P
+
+;clear-to-end-of-line sequence (ESC [ K), FFH-terminated
 CLREOL:
 	DB	1BH,5BH	;.[
 L01BD:
 	DB	4BH,0FFH,0H	;K..
+
+;cursor home (ESC[1;1H)
 HOME:
 	CALL	OUTCH
 	MVI	A,ESC
@@ -105,8 +115,12 @@ HOME:
 	MVI	A,'H'
 	JMP	OUTCH
 	DB	0H,0H,0H,0H,0H,0H,0H,0H,0H,0H,0H,0C3H,4FH,2H	;............O.
+
+;send one raw byte to the console (-> OUTCH0)
 OUTCH:
 	JMP	OUTCH0
+
+;clear screen, reset CURROW, then pad-delay
 CLS:
 	LXI	H,0H
 	SHLD	CURROW
@@ -120,6 +134,8 @@ CLS:
 	POP	D
 	POP	B
 	RET
+
+;position the cursor to row SAVROW
 GOSAV:
 	LHLD	SAVROW
 
@@ -148,6 +164,8 @@ GOROW:
 	POP	D
 	POP	B
 	JMP	GETKEY
+
+;move the cursor left one column
 CURLEFT:
 	PUSH	H
 	LHLD	CURROW
@@ -155,6 +173,8 @@ CURLEFT:
 	CALL	GOROW
 	POP	H
 	RET
+
+;emit erase-to-end-of-line (ESC[K)
 EREOL:
 	PUSH	PSW
 	MVI	A,ESC
@@ -169,6 +189,8 @@ EREOL:
 	NOP
 	NOP
 	RET
+
+;terminal pad / delay loop (A = count; polls input)
 PADDLY:
 	INR	A
 L0250:
@@ -183,11 +205,15 @@ L0258:
 	JNZ	L0258
 	POP	PSW
 	JMP	L0250
+
+;debug entry (from 0103): DBGFLG=FF, run, exit via RST 7
 RUNDBG:
 	LXI	SP,L29B6
 	MVI	A,0FFH
 	CALL	INIT
 	RST	7
+
+;normal entry (from 0100): DBGFLG=0, run, exit to CP/M
 RUN:
 	LXI	SP,L29B6
 	XRA	A
@@ -423,6 +449,8 @@ L0421:
 	JMP	CMDLP
 L043B:
 	DB	'WMBACKUP$$$'
+
+;'H': end this edit and start over on another file
 EDNEXT:
 	CALL	ENDEDIT
 	CALL	CLSBAK
@@ -433,6 +461,8 @@ L0453:
 	LDA	OUTFCB
 	MOV	M,A
 	JMP	L02F2
+
+;'E': end the edit (save) and exit
 EDEND:
 	CALL	ENDEDIT
 	LXI	D,BAKFCB
@@ -464,6 +494,8 @@ ENDEDIT:
 	LXI	D,OUTFCB
 	LXI	H,65H
 	JMP	RENAME
+
+;'O': abandon changes, return to the original file
 EDORIG:
 	CALL	ASKABRT
 	JNZ	CMDLP
@@ -472,6 +504,8 @@ EDORIG:
 	CALL	CLOSEC
 	DB	'!l',0H
 	JMP	L0453
+
+;prompt 'ABORT (Y/N)?'; Z if confirmed
 ASKABRT:
 	CALL	IPRINT
 	DB	0DH,0AH,'ABORT (Y/N)? ',0H
@@ -479,6 +513,8 @@ ASKABRT:
 	CALL	UPCASE
 	CPI	'Y'
 	RET
+
+;'Q': quit -- abandon the edit (after ASKABRT)
 EDQUIT:
 	CALL	ASKABRT
 	JZ	ABORT
@@ -546,6 +582,8 @@ L0527:
 	CALL	PUTSTR
 	CALL	CRLF
 	JMP	CMDLP
+
+;print the inline message after the CALL, abort to CMDLP
 ERRMSG:
 	CALL	L1209
 	CALL	CRLF
@@ -683,14 +721,20 @@ L0636:
 	CALL	CNTTST
 	JNZ	L0588
 	JMP	L054E
+
+;fetch next command-line char, advance CMDPTR (Z at end)
 CGETC:
 	MOV	A,M
 	ORA	A
 	RZ
 	INX	H
 	RET
+
+;CGETC, upper-cased if a letter
 CGETU:
 	CALL	CGETC
+
+;fold A (a-z) to upper case
 UPCASE:
 	CPI	'a'
 	RC
@@ -705,6 +749,8 @@ L0655:
 	JM	L051D
 	POP	PSW
 	RET
+
+;NZ if the '/' command option (OPTFLG) is set; A preserved
 OPTSET:
 	PUSH	B
 	MOV	B,A
@@ -713,6 +759,8 @@ OPTSET:
 	MOV	A,B
 	POP	B
 	RET
+
+;reset the paging-window limits for a whole-file command scan
 CMDINI:
 	LXI	H,PGINIT
 	SHLD	L2745
@@ -729,6 +777,8 @@ L067C:
 	CPI	CR
 	RZ
 	JMP	L067C
+
+;'<'..'>' / 'M': repeat command group n times (loop/macro)
 CMDLOOP:
 	XCHG
 	CALL	CKSTACK
@@ -787,6 +837,8 @@ QBUFOP:
 	CPI	'G'
 	JZ	QGET
 	JMP	L051D
+
+;QX: run the Q-buffer contents as commands (macro)
 QEXEC:
 	CALL	CKSTACK
 	LHLD	CMDPTR
@@ -816,6 +868,8 @@ L070E:
 	CALL	IPRINT
 	DB	' QX?',0H
 	JMP	L0527
+
+;stack-overflow guard ('STACK OVFL')
 CKSTACK:
 	LXI	H,0D6C4H
 	DAD	SP
@@ -827,6 +881,8 @@ L072C:
 	JMP	SCRLST
 L0732:
 	CALL	CHRPOS
+
+;delete from the cursor to buffer address HL (dir per sign)
 DELTO:
 	JM	L073E
 	SHLD	GAPEND
@@ -864,6 +920,8 @@ L0771:
 	MVI	A,0FFH
 	CPI	0AFH
 	JMP	L074E
+
+;delete CMDCNT lines from the cursor (GOLINE + DELTO)
 DELLN:
 	CALL	GOLINE
 	JMP	DELTO
@@ -939,12 +997,16 @@ L07CD:
 L0802:
 	CALL	PRSPAN
 	RNZ
+
+;clear the command count (CMDCNT) and direction
 CLRCNT:
 	PUSH	H
 	LXI	H,0H
 	CALL	L0781
 	POP	H
 	RET
+
+;'Z': sleep n seconds (busy-delay loop)
 SLEEP:
 	LXI	H,0A000H
 L0812:
@@ -954,6 +1016,8 @@ L0812:
 	MOV	A,H
 	ORA	L
 	JNZ	L0812
+
+;decrement CMDCNT, then CNTTST
 CNTDEC:
 	PUSH	H
 	LHLD	CMDCNT
@@ -964,6 +1028,8 @@ CNTDEC:
 L0824:
 	SHLD	CMDCNT
 	POP	H
+
+;Z when CMDCNT (and L271E) reach 0; also polls for break
 CNTTST:
 	PUSH	H
 	LHLD	CMDCNT
@@ -1044,8 +1110,12 @@ L08CB:
 L08CE:
 	CALL	RDSTR
 	JMP	L0870
+
+;'A': do 1L then enter insert (append to next line)
 APPEND:
 	CALL	L0761
+
+;'I': insert text from the command line ("Itext$")
 CMDINS:
 	LHLD	L2752
 	MOV	A,M
@@ -1059,6 +1129,8 @@ CMDINS:
 	MVI	A,2H
 	CZ	L0C23
 	JMP	CNTDEC
+
+;'N!': put character code N straight into the file
 PUTCHR:
 	LDA	CMDCNT
 	PUSH	PSW
@@ -1072,6 +1144,8 @@ L0904:
 	CALL	IPRINT
 	DB	' TURKEY ',0DH,0AH,0H
 	RET
+
+;RDSTR for the replacement string (source ptr L2752)
 RDSTR2:
 	PUSH	H
 	LHLD	L2752
@@ -1135,6 +1209,8 @@ L095E:
 	RZ
 	ORA	A
 	RET
+
+;parse a [d:]name.typ from the command line into the FCB at DE
 GETFCB:
 	PUSH	B
 	PUSH	D
@@ -1229,6 +1305,8 @@ L0A08:
 	JNZ	L0A08
 	POP	PSW
 	RET
+
+;next filename char, upper-cased; Z at a delimiter
 GETFNC:
 	MOV	A,M
 	CALL	L0A1D
@@ -1250,28 +1328,40 @@ L0A1D:
 	RNC
 	CMP	A
 	RET
+
+;QL: load command-line text into the Q-buffer
 QLOAD:
 	CALL	QCLRNEW
 	CALL	RDSTR2
 	LXI	H,QEND
 	JMP	INSSTR
+
+;QT: type the Q-buffer to the console
 QTYPE:
 	LXI	H,QBEG
 	CALL	LDPAIR
 	JMP	L07BE
+
+;clear the Q-buffer unless append ('/') mode is set
 QCLRNEW:
 	CALL	OPTSET
 	RNZ
+
+;QK: clear the Q-buffer (QEND := QBEG)
 QKILL:
 	LHLD	QBEG
 	SHLD	QEND
 	RET
+
+;QG: copy the Q-buffer into the file at the cursor
 QGET:
 	LXI	H,QBEG
 	CALL	PRSPAN
 	CALL	LDHLI
 	XCHG
 	JMP	INSBLK
+
+;QP: move lines from the file into the Q-buffer
 QPUT:
 	CALL	QCLRNEW
 L0A5E:
@@ -1289,6 +1379,8 @@ L0A5E:
 	CALL	CNTTST
 	JNZ	L0A5E
 	RET
+
+;copy a span from the file into the Q-buffer, deleting it
 QCOPY:
 	CALL	L0C8D
 	RZ
@@ -1306,6 +1398,8 @@ L0A86:
 	DCR	B
 	JNZ	L0A86
 	RET
+
+;ensure the Q-buffer has room ('QBUF FULL' otherwise)
 QROOM:
 	PUSH	B
 	PUSH	D
@@ -1452,6 +1546,8 @@ PUTGAP:
 	MOV	M,A
 	INX	H
 	JMP	L0AFF
+
+;visually erase the last displayed char (tab = many columns)
 BSCHAR:
 	CPI	TAB
 	JNZ	L0BD6
@@ -1477,6 +1573,8 @@ L0BD6:
 	JZ	BSCOL
 	CPI	' '
 	CC	BSCOL
+
+;erase one screen column (left, space, left)
 BSCOL:
 	CALL	CURLEFT
 	MVI	A,' '
@@ -1514,6 +1612,8 @@ PEEKL:
 	MOV	A,M
 	ORA	A
 	RET
+
+;PEEKL; on edge (CY) drop caller's return (mirror of RPEEKX)
 PEEKLX:
 	CALL	PEEKL
 	RNC
@@ -1522,6 +1622,8 @@ PEEKLX:
 	RET
 L0C1B:
 	LXI	H,GAPBEG
+
+;insert the SRCHBUF string into the buffer at HL
 INSSTR:
 	LXI	D,SRCHBUF
 	LDAX	D
@@ -1530,6 +1632,8 @@ L0C23:
 	MOV	C,A
 	MVI	B,0H
 	JMP	L0C2C
+
+;insert a BC-counted byte range at [DE] into the text
 INSBLK:
 	LXI	H,GAPBEG
 L0C2C:
@@ -1543,6 +1647,8 @@ L0C33:
 	JNZ	L0C33
 	ORA	A
 	RET
+
+;copy C bytes [DE]->gap (masking bit 7), advance the pointer
 CPYGAP:
 	PUSH	H
 	CALL	LDHLI
@@ -1563,6 +1669,8 @@ L0C43:
 L0C53:
 	POP	D
 	RET
+
+;ensure >=1 free gap byte (falls into MKGAP when gap empty)
 GAPRSV:
 	PUSH	D
 	LHLD	GAPBEG
@@ -1603,6 +1711,8 @@ L0C8D:
 	RNZ
 	DCR	B
 	RET
+
+;'N': find scanning forward through the whole file
 FINDA:
 	CALL	FINDB
 	RNC
@@ -1613,12 +1723,16 @@ L0CA0:
 	CALL	L074B
 	STC
 	RET
+
+;'R': substitute scanning through the whole file
 SUBSA:
 	CALL	SUBB
 	RNC
 	CALL	SCRLST
 	JNC	SUBSA
 	JMP	L0CA0
+
+;'F': find one occurrence, paging the window as needed
 FIND:
 	CALL	FINDB
 	RNC
@@ -1659,11 +1773,15 @@ L0CD8:
 	CALL	L0D39
 	CALL	MATCHB
 	JMP	L0CD4
+
+;'S': substitute one occurrence, paging the window
 SUBS:
 	CALL	SUBB
 	RNC
 	CALL	PAGEWIN
 	RC
+
+;find + replace once within the buffer window
 SUBB:
 	CALL	FINDB
 	LDA	SRCHBUF
@@ -1726,6 +1844,8 @@ ADDAHL:
 	ACI	0H
 	MOV	H,A
 	RET
+
+;forward string-match of SRCHBUF in the text
 MATCHF:
 	LDAX	D
 	ORA	A
@@ -1756,6 +1876,8 @@ L0D76:
 L0D77:
 	POP	D
 	RET
+
+;backward string-match
 MATCHB:
 	LDAX	D
 	ORA	A
@@ -1785,6 +1907,8 @@ L0D99:
 	ORA	A
 	JNZ	L0D7D
 	RET
+
+;buffer position CMDCNT characters from the cursor
 CHRPOS:
 	PUSH	B
 	PUSH	D
@@ -1916,8 +2040,12 @@ L0E76:
 	XCHG
 	MVI	A,0FFH
 	JMP	L0E4D
+
+;scan forward to the next newline (A=0AH, -> SCANF)
 NLFWD:
 	MVI	A,LF
+
+;scan forward over BC bytes for a char (wildcard-aware)
 SCANF:
 	INR	B
 	INR	C
@@ -1934,8 +2062,12 @@ L0E8A:
 	JNZ	L0E84
 	STC
 	RET
+
+;scan backward to a newline (-> SCANB)
 NLBACK:
 	MVI	A,LF
+
+;scan backward over BC bytes for a char
 SCANB:
 	INR	B
 	INR	C
@@ -1992,6 +2124,8 @@ L0ED2:
 	CALL	ISWHITE
 	STC
 	RZ
+
+;test whether a char is a letter or digit
 ISALNUM:
 	CALL	ISDIGIT
 	RC
@@ -2033,6 +2167,8 @@ L0F0D:
 	XCHG
 	LXI	D,GAPEND
 	JMP	L1E05
+
+;'PUTCUR ERR' stub (bad cursor buffer address)
 PUTCERR:
 	CALL	ERRMSG
 	DB	'PUTCUR ERR',0H
@@ -2441,6 +2577,8 @@ VKTAB:
 	DW	KEYP
 	DW	KEYRS
 	DW	RUBOUT
+
+;^[  (ESC)
 KEYESC:
 	POP	H
 	CALL	CLRCNT
@@ -2452,6 +2590,8 @@ L1209:
 	INR	M
 	LHLD	TXTROWS
 	JMP	GOROW
+
+;^D  (also ^L)
 KEYD:
 	CALL	MVPREP
 	CALL	RPEEKX
@@ -2462,6 +2602,8 @@ KEYD:
 	CPI	CR
 	RNZ
 	JMP	KEYD
+
+;^H  (also ^S)
 KEYH:
 	CALL	PEEKLX
 	CALL	ROWUP
@@ -2471,6 +2613,8 @@ KEYH:
 	RNZ
 	CALL	L1358
 	JMP	KEYH
+
+;^F
 KEYF:
 	CALL	MVPREP
 	CALL	RGET0
@@ -2491,6 +2635,8 @@ L1254:
 L1267:
 	CALL	ROWUP
 	CALL	PUTCUR
+
+;^A
 KEYA:
 	CALL	L1358
 	CALL	PEEKLX
@@ -2503,6 +2649,8 @@ L127C:
 	CALL	ISALNUM
 	JC	L127C
 	RET
+
+;^B
 KEYB:
 	CALL	ISREP
 	JZ	L12AC
@@ -2523,12 +2671,16 @@ L12AC:
 L12B0:
 	STA	GOALCOL
 	JMP	L12F7
+
+;^Q
 KEYQ:
 	MVI	D,0H
 	LDA	GOALCOL
 	ORI	7H
 	INR	A
 	JMP	L12B0
+
+;^X
 KEYX:
 	CALL	GETREP
 L12C4:
@@ -2564,6 +2716,8 @@ L12F7:
 	MVI	L,0H
 	CALL	MVPREP
 	JMP	L1332
+
+;^E
 KEYE:
 	CALL	GETREP
 L1306:
@@ -2596,8 +2750,12 @@ L1332:
 	CALL	PUTCUR
 	POP	H
 	SHLD	CURROW
+
+;^@  (also ^V)
 KEYAT:
 	RET
+
+;^^
 KEYRS:
 	CALL	ISREP
 	JZ	L1362
@@ -2623,11 +2781,15 @@ L1362:
 	DAD	D
 	SHLD	WINROW
 	POP	D
+
+;before a cursor move: force a redraw if the line isn't current
 MVPREP:
 	LDA	CURLOK
 	ORA	A
 	RNZ
 	JMP	SETRDRW
+
+;^Z
 KEYZ:
 	LDA	REPACC
 	CPI	11H
@@ -2694,6 +2856,8 @@ L1401:
 	CMA
 	INR	A
 	JMP	L140C
+
+;^W
 KEYW:
 	CALL	GETREP
 L140C:
@@ -2701,6 +2865,8 @@ L140C:
 	ADD	M
 	MOV	M,A
 	JMP	L143F
+
+;^R
 KEYR:
 	CALL	PEEKLX
 	LHLD	WINROW
@@ -2709,12 +2875,16 @@ KEYR:
 	LHLD	TXTROWS
 	DCX	H
 	SHLD	WINROW
+
+;request a full body repaint (SCRNOK := 0)
 SETRDRW:
 	PUSH	PSW
 	XRA	A
 	STA	SCRNOK
 	POP	PSW
 	RET
+
+;^C
 KEYC:
 	XRA	A
 	STA	BRKFLG
@@ -2730,8 +2900,12 @@ L143F:
 	MVI	A,0FFH
 	STA	DSPADJ
 	RET
+
+;DEL (7FH) / ^_ : delete char left
 RUBOUT:
 	CALL	PEEKLX
+
+;delete the one character left of the cursor
 DELL:
 	CALL	L0AFF
 	CALL	MARKCUR
@@ -2742,6 +2916,8 @@ DELL:
 	RET
 L145D:
 	CALL	DELL
+
+;^\
 KEYFS:
 	CALL	PEEKLX
 	CALL	ISWHITE
@@ -2752,6 +2928,8 @@ L1469:
 	CALL	ISALNUM
 	JC	L1469
 	RET
+
+;^T
 KEYT:
 	CALL	RPEEKX
 	CALL	ISWHITE
@@ -2786,9 +2964,13 @@ L14B2:
 	CALL	L0ED2
 	CNC	DELR
 	RET
+
+;^U
 KEYU:
 	CALL	CLRCNT
 	CALL	DELLN
+
+;mark the cursor line for reposition (CURLOK := 0)
 MARKCUR:
 	MVI	E,0FFH
 L14C7:
@@ -2797,6 +2979,8 @@ L14C7:
 	STA	CURLOK
 	POP	PSW
 	RET
+
+;^Y
 KEYY:
 	CALL	KEYU
 	CALL	L1500
@@ -2805,6 +2989,8 @@ KEYY:
 	CALL	DELLN
 	POP	D
 	RET
+
+;^K
 KEYK:
 	CALL	RPEEKX
 	CPI	CR
@@ -2813,8 +2999,12 @@ KEYK:
 	RZ
 	CALL	DELR
 	JMP	KEYK
+
+;^G
 KEYG:
 	CALL	RPEEKX
+
+;delete the one character right of the cursor
 DELR:
 	CALL	MARKCUR
 L14F2:
@@ -2832,6 +3022,8 @@ L1502:
 	SHLD	CURLOK
 	POP	H
 	RET
+
+;^O
 KEYO:
 	LXI	H,INSMOD
 	MOV	A,M
@@ -2843,6 +3035,8 @@ L1511:
 	SHLD	REDRAW
 	POP	H
 	RET
+
+;^P  (also ^])
 KEYP:
 	CALL	L0F64
 	CALL	WAITKEY
@@ -2857,6 +3051,8 @@ L1530:
 	JZ	KEYM
 	CPI	LF
 	CZ	SETRDRW
+
+;insert printable char (also ^I tab)
 INSCHR:
 	PUSH	PSW
 	LHLD	CURSPOS
@@ -2901,6 +3097,8 @@ L1583:
 	SHLD	SAVROW
 	POP	H
 	JMP	L1511
+
+;^N
 KEYN:
 	CALL	GETREP
 L1597:
@@ -2914,6 +3112,8 @@ L1597:
 	DCR	A
 	JNZ	L1597
 	JMP	L1500
+
+;^M
 KEYM:
 	CALL	L164F
 	LDA	INSMOD
@@ -2939,16 +3139,22 @@ L15D1:
 	JMP	PUTCUR
 L15DF:
 	CALL	PUTCUR
+
+;insert a CR,LF pair into the text at the cursor
 INSCRLF:
 	MVI	A,CR
 	CALL	PUTGAP
 	MVI	A,LF
 	JMP	PUTGAP
+
+;read and clear REPACC (the auto-repeat phase)
 GETREP:
 	LXI	H,REPACC
 	MOV	A,M
 	MVI	M,0H
 	RET
+
+;Z if this key repeats PREVKEY
 ISREP:
 	LXI	H,PREVKEY
 	CMP	M
@@ -2956,6 +3162,8 @@ ISREP:
 L15F8:
 	CALL	STEPPOS
 	CALL	ROWDN
+
+;advance the cursor down to screen row D
 TOROW:
 	LDA	CURROW
 	CMP	D
@@ -2967,6 +3175,8 @@ TOROW:
 	DCX	H
 	INX	B
 	JMP	TOROW
+
+;advance the cursor toward GOALCOL on the current line
 TOCOL:
 	LDA	GOALCOL
 	INR	A
@@ -2999,6 +3209,8 @@ L1649:
 	DCX	H
 	INX	B
 	RET
+
+;if A is LF, WINROW++ (account a line crossed going down)
 ROWDN:
 	CPI	LF
 	RNZ
@@ -3008,6 +3220,8 @@ L164F:
 	INR	M
 	POP	H
 	RET
+
+;if A is LF, WINROW-- (account a line crossed going up)
 ROWUP:
 	CPI	LF
 	RNZ
@@ -3017,6 +3231,8 @@ L1659:
 	DCR	M
 	POP	H
 	RET
+
+;AND of the up-to-date flags (269D & CURLOK & SCRNOK)
 DRWFLAG:
 	LXI	H,L269D
 	MOV	A,M
@@ -3025,6 +3241,8 @@ DRWFLAG:
 	DCX	H
 	ANA	M
 	RET
+
+;LAYOUT only if REDRAW is set
 REDRAWQ:
 	LDA	REDRAW
 	ORA	A
@@ -3065,6 +3283,8 @@ L16C7:
 L16D0:
 	XRA	A
 	STA	ROWTMP
+
+;emit newlines to scroll until the row reaches L268D
 FEEDNL:
 	MVI	A,LF
 	CALL	CONOUT
@@ -3245,11 +3465,15 @@ L17FA:
 	INX	H
 	DCX	B
 	RET
+
+;CURROW := A-1, then ROWROOM
 SETROW:
 	DCR	A
 	STA	CURROW
 	ORA	A
 	RM
+
+;CY + overflow if no room for CURROW+2 rows in TXTROWS
 ROWROOM:
 	LDA	CURROW
 	INR	A
@@ -3262,6 +3486,8 @@ ROWROOM:
 	INR	A
 	STC
 	RET
+
+;measure the cursor's screen row/column within its line
 MEASCUR:
 	CALL	L17EA
 	MVI	A,'{'
@@ -3325,14 +3551,20 @@ RGET0:
 	CALL	AFTLEN
 	CALL	LDHLI
 	RET
+
+;RPEEK; on EOF drop caller's return (abort the edit command)
 RPEEKX:
 	CALL	RPEEK
 	RNC
 	INX	SP
 	INX	SP
 	RET
+
+;RGET0 then RGET: fresh read of the char right of the cursor
 RPEEK:
 	CALL	RGET0
+
+;next char to the right [HL++], BC--; pages in at end; CY at EOF
 RGET:
 	MOV	A,B
 	ORA	C
@@ -3380,6 +3612,8 @@ WAITKEY:
 	RNC
 	CALL	REFRESH
 	JMP	WAITKEY
+
+;non-blocking key poll (CY if none)
 POLLKEY:
 	PUSH	B
 	PUSH	D
@@ -3463,6 +3697,8 @@ L1932:
 	DB	0H,57H,4DH,20H,20H,20H,20H,20H,20H,48H,4CH,50H,0H,0H,0H,0H	;.WM      HLP....
 	DB	0H,0H,0H,0H,0H,0H,0H,0H,0H,0H,0H,0H,0H,0H,0H,0H	;................
 	DB	0H,0H	;..
+
+;^J
 KEYJ:
 	CALL	CLS
 	CALL	SETRDRW
@@ -3545,6 +3781,8 @@ L19FD:
 	JC	L19FD
 L1A1D:
 	JMP	CNTDEC
+
+;'W': write CMDCNT lines from the cursor to a named file
 WRITEF:
 	CALL	CNTTST
 	JZ	L051D
@@ -3608,6 +3846,8 @@ SCRLST:
 L1A8D:
 	CALL	CNTTST
 	RZ
+
+;page in the current scroll direction: DIRFLG<0 REWIND else FILLBUF
 PAGEDIR:
 	CALL	POLLBRK
 	LDA	DIRFLG
@@ -3631,6 +3871,8 @@ MKROOM:
 	CALL	SPILL
 	RNC
 	JMP	READAH
+
+;page the window in the DIRFLG direction up to the margin
 PAGEWIN:
 	CALL	PGNEED
 	RC
@@ -3640,6 +3882,8 @@ PAGEWIN:
 	CNC	PAGEDIR
 	ORA	A
 	RET
+
+;CY if the active edge is within PGMARGN of the buffer end
 PGNEED:
 	PUSH	B
 	PUSH	D
@@ -3657,6 +3901,8 @@ L1ACE:
 	MOV	L,C
 	CALL	CMP16
 	JMP	POPRET
+
+;write-behind: PAGEOUT a batch of sectors to free RAM
 SPILL:
 	PUSH	B
 	PUSH	D
@@ -3751,6 +3997,8 @@ L1B55:
 	CALL	PAGEOUT
 	JNC	L1B55
 	JMP	POPRET
+
+;read-ahead: PAGEIN a batch of sectors
 READAH:
 	PUSH	B
 	PUSH	D
@@ -3897,6 +4145,8 @@ L1C33:
 	ORA	A
 	JNZ	L1C5C
 	JMP	POPRET
+
+;top up the buffer from the input file(s)
 FILLBUF:
 	PUSH	B
 	PUSH	D
@@ -4096,6 +4346,8 @@ L1D92:
 	CALL	CMP16
 	POP	D
 	RNZ
+
+;update the disk record marks (OUTREC/SRCREC/BAKREC) after a move
 UPDMARK:
 	PUSH	B
 	PUSH	D
@@ -4248,6 +4500,8 @@ L1E76:
 L1E86:
 	CALL	FATAL
 	DB	'PUTHOLE ERR',0H
+
+;DE := sum of every region span (total bytes in use)
 BUFSUM:
 	PUSH	B
 	PUSH	H
@@ -4263,6 +4517,8 @@ L1E9D:
 	POP	H
 	POP	B
 	RET
+
+;advance HL to the next pointer pair; CY past the array end
 NEXTPR:
 	PUSH	D
 	INX	H
@@ -4275,6 +4531,8 @@ NEXTPR:
 	RET
 L1EB9:
 	LXI	H,L2737
+
+;slide one region up (MEMCPY) to grow the gap (PUTHOLE)
 HOLEUP:
 	PUSH	B
 	PUSH	D
@@ -4296,6 +4554,8 @@ HOLEUP:
 	INX	H
 	MOV	M,D
 	JMP	POPRET
+
+;slide one region down (MEMCPYR) to grow the gap (PUTHOLE)
 HOLEDN:
 	PUSH	B
 	PUSH	D
@@ -4321,8 +4581,12 @@ HOLEDN:
 	DCX	H
 	MOV	M,E
 	JMP	POPRET
+
+;BC := after-cursor text length (GAPEND..TXTEND); HL=&GAPEND
 AFTLEN:
 	LXI	H,GAPEND
+
+;BC := span (next-ptr - this-ptr) of the pointer pair at HL
 PRSPAN:
 	PUSH	D
 	PUSH	H
@@ -4331,10 +4595,16 @@ PRSPAN:
 	POP	H
 	POP	D
 	RET
+
+;copy the 'BAK' extension to the FCB type at DE
 CPYBAK:
 	LXI	H,BAKEXT
+
+;copy a 3-byte file type from [HL] to [DE]
 CPYTYP:
 	LXI	B,3H
+
+;copy BC bytes [HL]->[DE] forward (no-op advance if HL==DE)
 MEMCPY:
 	CALL	CKCOPY
 	CALL	CMP16
@@ -4359,6 +4629,8 @@ L1F25:
 	DCR	B
 	JNZ	L1F21
 	RET
+
+;copy BC bytes [HL]->[DE] backward (for overlapping up-moves)
 MEMCPYR:
 	CALL	CKCOPY
 	CALL	CMP16
@@ -4384,8 +4656,12 @@ L1F4A:
 	DCR	B
 	JNZ	L1F46
 	RET
+
+;the 'BAK' file-type string (for the .BAK rename)
 BAKEXT:
 	DB	42H,41H,4BH	;BAK
+
+;copy-length sanity check ('COPY ERR' if absurd)
 CKCOPY:
 	MOV	A,B
 	ORI	17H
@@ -4393,6 +4669,8 @@ CKCOPY:
 	RNZ
 	CALL	ERRMSG
 	DB	'COPY ERR',0H
+
+;HL := -HL
 NEGHL:
 	PUSH	PSW
 	XRA	A
@@ -4403,6 +4681,8 @@ NEGHL:
 	MOV	H,A
 	POP	PSW
 	RET
+
+;BC := -BC
 NEGBC:
 	PUSH	PSW
 	XRA	A
@@ -4413,8 +4693,12 @@ NEGBC:
 	MOV	B,A
 	POP	PSW
 	RET
+
+;HL := DE - HL
 SUBDH:
 	XCHG
+
+;HL := HL - DE
 SUBHD:
 	PUSH	D
 	XCHG
@@ -4423,6 +4707,8 @@ SUBHD:
 	DAD	D
 	POP	D
 	RET
+
+;BC := HL - DE (HL kept; Z if zero)
 SPANBC:
 	PUSH	H
 	CALL	SUBHD
@@ -4432,9 +4718,13 @@ SPANBC:
 	MOV	A,B
 	ORA	C
 	RET
+
+;LDPAIR starting two bytes back (pair ending at HL)
 LDPAIR2:
 	DCX	H
 	DCX	H
+
+;DE := word@HL, then HL := word@HL+2 (load a base/limit pair)
 LDPAIR:
 	MOV	E,M
 	INX	H
@@ -4468,6 +4758,8 @@ L1FA8:
 	MOV	A,B
 	POP	B
 	RET
+
+;HL := max(0, HL-DE); CY if positive
 SUBCLP:
 	CALL	CMP16
 	JC	L1FB6
@@ -4481,6 +4773,8 @@ L1FB6:
 	POP	D
 	STC
 	RET
+
+;HL := max(0, DE-HL); CY if positive
 SUBCLP2:
 	CALL	CMP16
 	JZ	L1FB1
@@ -4558,6 +4852,8 @@ OPENF:
 	CALL	BDOSFN
 	DB	0FH	;.
 	INR	A
+
+;zero the FCB random-record bytes (FCB+22/23)
 ZERORR:
 	PUSH	H
 	LXI	H,23H
@@ -4567,8 +4863,12 @@ ZERORR:
 	MVI	M,0H
 	POP	H
 	RET
+
+;CLOSEC on BAKFCB
 CLSBAK:
 	LXI	D,BAKFCB
+
+;close the file on the FCB at DE if its open flag is set
 CLOSEC:
 	DCX	D
 	DCX	D
@@ -4586,6 +4886,8 @@ CLOSEF:
 	RNZ
 	CALL	FATAL
 	DB	'CLOSE ERR',0H
+
+;close then delete the WMBACKUP$$$ file (BAKFCB)
 KILLBAK:
 	LXI	D,BAKFCB
 	CALL	CLOSEC
@@ -4598,6 +4900,8 @@ DELF:
 	CALL	L20C5
 	INX	D
 	JMP	L20C5
+
+;delete the FCB's file, then ZERORR (prep a fresh file)
 DELRST:
 	CALL	DELF
 	CALL	ZERORR
@@ -4668,13 +4972,19 @@ RENF:
 	RNZ
 	CALL	FATAL
 	DB	'RENAME FAILURE',0H
+
+;RDSEC, then advance the record number (+1)
 RDNEXT:
 	CALL	RDSEC
 	CNC	RECINC
 	RET
+
+;step the record number (-1), then RDSEC (re-read prior)
 RDPREV:
 	CALL	RECDEC
 	RC
+
+;BDOS read-seq one record into [HL]; CY on EOF
 RDSEC:
 	CALL	GETKEY
 	XRA	A
@@ -4692,6 +5002,8 @@ L20C5:
 	INX	D
 	STC
 	RET
+
+;write one record with extent / DISK FULL handling
 WRREC:
 	PUSH	H
 	MOV	H,D
@@ -4726,6 +5038,8 @@ L20F7:
 	JNZ	L2040
 	CALL	ERRMSG
 	DB	'DISK FULL',0H
+
+;BDOS write-seq one record from [HL]; returns disk status
 WRSEC:
 	CALL	L2165
 	CALL	BDOSC
@@ -4736,6 +5050,8 @@ WRSEC:
 	RZ
 	CPI	2H
 	RET
+
+;copy 80H text bytes into SECBUF and write one record
 WRBLK:
 	PUSH	B
 	PUSH	H
@@ -4750,14 +5066,20 @@ WRBLK:
 	POP	H
 	POP	B
 	RET
+
+;poll ^C-break, then WRREC
 WRRECP:
 	CALL	POLLBRK
 L2132:
 	CALL	WRREC
+
+;FCB random-record number += 1
 RECINC:
 	PUSH	B
 	LXI	B,1H
 	JMP	L2140
+
+;FCB random-record number += -1
 RECDEC:
 	PUSH	B
 	LXI	B,0FFFFH
@@ -4853,6 +5175,8 @@ L21A9:
 	POP	PSW
 	POP	B
 	RET
+
+;parse a [+/-][n|'#'] count/direction arg -> CMDCNT, DIRFLG
 CNUM:
 	LXI	D,DIRFLG
 	XRA	A
@@ -4915,12 +5239,16 @@ L220F:
 L2215:
 	CALL	ERRMSG
 	DB	'NUMBER TOO LARGE',0H
+
+;carry set iff A is '0'..'9'
 ISDIGIT:
 	CPI	'0'
 	CMC
 	RNC
 	CPI	':'
 	RET
+
+;read & edit one command line from the console
 RDLINE:
 	PUSH	B
 	PUSH	D
@@ -5008,6 +5336,8 @@ L22CA:
 	INX	H
 	INR	C
 	RET
+
+;remove the last char from the RDLINE input line
 LINEPOP:
 	MOV	A,C
 	ORA	A
@@ -5035,12 +5365,16 @@ L22E1:
 	STA	L26A5
 	POP	D
 	POP	B
+
+;advance HL past whitespace
 SKIPWS:
 	MOV	A,M
 	CALL	ISWHITE
 	RNZ
 	INX	H
 	JMP	SKIPWS
+
+;Z if A is whitespace (TAB / space / LF / CR)
 ISWHITE:
 	CPI	TAB
 	RZ
@@ -5050,6 +5384,8 @@ ISWHITE:
 	RZ
 	CPI	CR
 	RET
+
+;print the inline NUL-string after the CALL, return past it
 IPRINT:
 	XTHL
 	PUSH	PSW
@@ -5069,6 +5405,8 @@ PUTSTR:
 	XCHG
 	POP	PSW
 	RET
+
+;inner loop of PUTSTR (no register save)
 PUTSTR0:
 	MOV	A,M
 	ORA	A
@@ -5076,6 +5414,8 @@ PUTSTR0:
 	CALL	CONOUT
 	INX	H
 	JMP	PUTSTR0
+
+;type-ahead CONSUMER: next key from the ring (live if empty)
 GETBUF:
 	PUSH	H
 	LHLD	KBTAIL
@@ -5178,6 +5518,8 @@ VIDECHO:
 L23B2:
 	XRA	A
 	RET
+
+;BIOS CONIN; a ^C (03H) also sets BRKFLG
 KBDIN:
 	MVI	A,6H
 	CALL	BIOSC
@@ -5185,6 +5527,8 @@ KBDIN:
 	RNZ
 	STA	BRKFLG
 	RET
+
+;BIOS CONST; A/flags NZ if a key is waiting
 KBDST:
 	MVI	A,3H
 	CALL	BIOSC
@@ -5207,6 +5551,8 @@ BIOSC:
 	CALL	ADDAHL
 	MOV	A,C
 	PCHL
+
+;poll input / ^C-break during long ops (no-op if NOPOLL clear)
 POLLBRK:
 	PUSH	PSW
 	LDA	L26A5
@@ -5223,6 +5569,8 @@ L23E3:
 L23EB:
 	CALL	ERRMSG
 	DB	'INTERRUPTED',0H
+
+;test & clear BRKFLG; on ^C flush the type-ahead buffer
 CKBRK:
 	CALL	GETKEY
 	PUSH	H
@@ -5248,8 +5596,12 @@ L2415:
 	POP	H
 	POP	B
 	RET
+
+;finish the current display line (enter PUTDSP with CR)
 ENDLN:
 	MVI	A,CR
+
+;display a char during refresh, clearing to EOL as needed
 PUTDSP:
 	CPI	CR
 	CZ	CLREOLN
@@ -5257,6 +5609,8 @@ PUTDSP:
 	RNC
 	CALL	CLREOLN
 	JMP	CONOUT
+
+;clear cursor->end-of-line (CLREOL escape, or pad spaces)
 CLREOLN:
 	PUSH	PSW
 	INR	E
@@ -5287,6 +5641,8 @@ L2462:
 	DCR	E
 	POP	PSW
 	RET
+
+;COLADV then CONOUT: output a char, tracking the column
 PUTCOL:
 	CALL	COLADV
 	RC
@@ -5481,6 +5837,8 @@ PUTCC:
 	POP	H
 	POP	PSW
 	RET
+
+;update CURCOL / CURROW for an output char (CR/LF aware)
 TRKPOS:
 	LXI	H,CURCOL
 	CPI	LF
@@ -5503,14 +5861,20 @@ L2586:
 	DCX	H
 	INR	M
 	RET
+
+;raw console output (clears LASTCH, then CONO)
 OUTCH0:
 	PUSH	PSW
 	XRA	A
 	STA	LASTCH
 	POP	PSW
 	JMP	CONO
+
+;console output the char in A, recording it in LASTCH
 OUTCHR:
 	STA	LASTCH
+
+;BIOS CONOUT the char in A
 CONO:
 	PUSH	B
 	MOV	C,A
@@ -5518,14 +5882,24 @@ CONO:
 	CALL	BIOSC
 	POP	B
 	RET
+
+;pointer into TABHIST (reset to TABHIST on CR)
 TABPTR:
 	DB	0A9H,25H	;.%
+
+;per-line history of each displayed tab's column width
 TABHIST:
 	DB	0FFH,0H,0H,0H,0H,0H,0H,0H,0H,0H,0H,0FFH	;............
+
+;type-ahead ring write pointer (producer)
 KBHEAD:
 	DB	0B9H,25H	;.%
+
+;type-ahead ring read pointer (consumer)
 KBTAIL:
 	DB	0B9H,25H	;.%
+
+;type-ahead ring buffer (0 = empty slot, FFH = wrap sentinel)
 KBRING:
 	DB	0H,0H,0H,0H,0H,0H,0H,0H,0H,0H,0H,0H,0H,0H,0H,0H	;................
 	DB	0H,0H,0H,0H,0H,0H,0H,0H,0H,0H,0H,0H,0H,0H,0H,0H	;................
@@ -5547,6 +5921,8 @@ KBRING:
 ;by the cursor-movement and redraw code.
 TXTROWS:
 	DB	0C2H,78H	;.x
+
+;scratch row counter during the partial-scroll repaint
 ROWTMP:
 	DB	26H	;&
 
@@ -5555,16 +5931,28 @@ ROWTMP:
 ;the redraw can detect that the cursor moved.
 CURROW:
 	DB	3EH	;>
+
+;current screen column
 CURCOL:
 	DB	0AH	;.
+
+;cursor line's row within the edit window (signed)
 WINROW:
 	DB	0CDH,0C9H	;..
+
+;screen rows from the cursor line down to the window bottom
 BOTROWS:
 	DB	2AH,0C9H	;*.
+
+;buffer address of the last visible char (window bottom)
 WINBOT:
 	DB	11H,5CH	;.\
+
+;buffer address of the first after-cursor char shown
 WINAFT:
 	DB	0H,6H	;..
+
+;the cursor line's top screen row (scroll/feed target)
 LINTOP:
 	DB	9H,1AH	;..
 
@@ -5579,12 +5967,20 @@ SAVROW:
 ;the next tab stop.
 GOALCOL:
 	DB	3FH	;?
+
+;measured cursor screen position (col,row) for GOROW
 CURSPOS:
 	DB	0CAH,3DH	;.=
+
+;previous MCROW (REFRESH compares it to detect row changes)
 MCROWP:
 	DB	29H,0FEH	;).
+
+;measured cursor-line row (end of the cursor's line)
 MCROW:
 	DB	24H,0CAH	;$.
+
+;previous CURROW (redraw compares against it)
 OLDROW:
 	DB	3DH,29H	;=)
 
@@ -5593,8 +5989,12 @@ OLDROW:
 ;path tests it and falls through to the full redraw when set.
 REDRAW:
 	DB	77H,23H	;w#
+
+;window body up-to-date flag (0 => full repaint needed)
 SCRNOK:
 	DB	13H	;.
+
+;cursor-line/position up-to-date flag (0 => reposition)
 CURLOK:
 	DB	5H	;.
 
@@ -5610,12 +6010,20 @@ L269D:
 ;set, calls the scroll-reconcile at 16F0 before repositioning.
 DSPADJ:
 	DB	8EH	;.
+
+;the keystroke being dispatched
 CURKEY:
 	DB	26H	;&
+
+;previous command key (compared to detect a repeat)
 PREVKEY:
 	DB	0C9H	;.
+
+;the last character sent to the console
 LASTCH:
 	DB	21H	;!
+
+;auto-repeat accelerator phase (ramps 1->4->10H->40H)
 REPACC:
 	DB	5CH	;\
 
@@ -5636,6 +6044,8 @@ L26A6:
 ;operation (flushing the input buffer); the ^C edit command clears it.
 BRKFLG:
 	DB	8H	;.
+
+;CMDLP one-shot: first-iteration init flag
 LPONCE:
 	DB	30H,1AH	;0.
 L26AA:
@@ -5652,8 +6062,12 @@ L26B4:
 	DB	26H,36H,20H,0C3H,0C0H,26H,36H,4CH,23H	;&6 ..&6L#
 L26CD:
 	DB	36H,49H,23H	;6I#
+
+;backup-file-has-data flag (read by RDIN / INRDY)
 BAKRDY:
 	DB	36H	;6
+
+;backup-file FCB ('WMBACKUP$$$')
 BAKFCB:
 	DB	42H,23H,0AFH,77H,32H,7CH,0H,0CDH,72H,26H,11H,5CH,0H,0C3H,75H,27H	;B#.w2|..r&.\..u'
 	DB	3EH,0FFH,32H,5DH,30H,21H,80H,0H,22H,0D0H,25H,21H,5BH,30H,7EH,32H	;>.2]0!..".%![0~2
@@ -5664,36 +6078,60 @@ L26F5:
 	DB	0C9H	;.
 L26F6:
 	DB	0CDH,47H	;.G
+
+;auxiliary FCB (WM.HLP help, ^R/^W read/write other file)
 AUXFCB:
 	DB	26H,21H,0D3H,2CH,0CDH,78H,26H,3EH,38H,32H,0B3H,25H,0AFH,32H,0B4H,25H	;&!.,.x&>82.%.2.%
 	DB	21H,0H,0H,22H,62H,30H,2AH,6H,0H,22H,4DH,30H,21H,0H,31H,22H	;!.."b0*.."M0!.1"
 	DB	0F6H,25H,11H,0H	;.%..
+
+;set if the output file is on a different drive than the source
 DSTDRV:
 	DB	4H	;.
+
+;set when the source file did not exist ('NEW FILE')
 NEWFIL:
 	DB	19H	;.
 L271E:
 	DB	22H,1BH	;".
+
+;output-file record write position (high-water)
 OUTREC:
 	DB	26H,11H	;&.
+
+;source-file record read position (low-water)
 SRCREC:
 	DB	0H,3H	;..
+
+;backup-file record read position (low-water)
 BAKREC:
 	DB	19H,22H	;."
+
+;buffer low-water reserve (1024 bytes)
 BUFLO:
 	DB	40H,26H	;@&
+
+;buffer high-water fill target (1024 or 2048 bytes)
 BUFHI:
 	DB	11H,0H,3H	;...
+
+;memory-scaled paging count ((BUFEND>>11)+2)&3C
 PGSCALE:
 	DB	19H	;.
 L272C:
 	DB	23H	;#
+
+;records per read-ahead / write-behind batch (8 or 16)
 IOBATCH:
 	DB	22H	;"
+
+;= PGSCALE*2 (used by SPILL's record arithmetic)
 PGSCAL2:
 	DB	4BH	;K
 L272F:
 	DB	30H	;0
+
+;paging low-water margin in 256-byte pages (read x256 via 272F)
 PGMARGN:
 	DB	22H	;"
 
@@ -5707,12 +6145,18 @@ PGMARGN:
 ;FULL' / 'MEM SHORTAGE, TRY CLEARING QBUF' guard its size).
 BUFBEG:
 	DB	54H,30H	;T0
+
+;scratch / ^Q ("quote") buffer begin
 QBEG:
 	DB	0C3H,0EAH	;..
+
+;scratch / ^Q buffer end (QEND=QBEG means empty)
 QEND:
 	DB	27H,0FEH	;'.
 L2737:
 	DB	20H,0C8H	; .
+
+;text-area base (TXTBUF+1, past the 0 sentinel); floor for TXTBEG
 TXTBAS:
 	DB	0C5H,0E5H	;..
 
@@ -5730,12 +6174,18 @@ TXTBEG:
 ;The fundamental char-left probe (0C07) reads the byte at GAPBEG-1.
 GAPBEG:
 	DB	2H,0CDH	;..
+
+;gap end = first char after the cursor (char-right reads it)
 GAPEND:
 	DB	5H,0H	;..
+
+;end of text in the buffer (upper bound)
 TXTEND:
 	DB	0E1H	;.
 L2742:
 	DB	0C1H	;.
+
+;text-buffer end (top of usable RAM, from BDOS 0006)
 BUFEND:
 	DB	0C9H	;.
 L2744:
@@ -5744,16 +6194,26 @@ L2745:
 	DB	7EH,0CDH	;~.
 L2747:
 	DB	36H,27H	;6'
+
+;screen auto-config gate (nonzero => skip F7FFH detection)
 SCRGATE:
 	DB	0DH	;.
+
+;cached copy of the [F7FFH] screen-geometry config byte
 TERMID:
 	DB	0C2H	;.
+
+;nonzero = CP/M 2.x+; 0 selects the old-CP/M fallback paths
 CPMNEW:
 	DB	44H	;D
+
+;entry/debug flag (0103 entry sets it; ^D then traps to RST 7)
 DBGFLG:
 	DB	27H	;'
 L274D:
 	DB	0C9H,0E5H	;..
+
+;command-line parse pointer
 CMDPTR:
 	DB	0EBH,3AH,0C9H	;.:.
 L2752:
@@ -5762,20 +6222,32 @@ L2754:
 	DB	41H,0CDH	;A.
 L2756:
 	DB	36H,27H	;6'
+
+;command repeat / range count argument
 CMDCNT:
 	DB	3EH,3AH	;>:
 L275A:
 	DB	0CDH,36H	;.6
+
+;scroll / search direction (negative = backward / toward file start)
 DIRFLG:
 	DB	27H,0EH	;'.
+
+;the '/' command option flag
 OPTFLG:
 	DB	8H	;.
 L275F:
 	DB	0CDH	;.
+
+;saved stack pointer (restored by ABORT)
 SAVSP:
 	DB	44H,27H	;D'
+
+;length of the parsed search string
 SRCHLEN:
 	DB	3EH	;>
+
+;search / replacement string buffer
 SRCHBUF:
 	DB	2EH,0CDH,36H,27H,0EH,3H,0CDH,44H,27H,3EH,2DH,0CDH,36H,27H,0E1H,0C3H	;..6'...D'>-.6'..
 	DB	78H,26H,0EH,0FH,0D5H,0CDH,5H,0H,0FEH,0FFH,0D1H,0C0H,21H,0E8H,2CH,0CDH	;x&..........!.,.
@@ -5786,6 +6258,8 @@ SRCHBUF:
 	DB	27H,3EH,20H,0CDH,0D2H,27H,3AH,0D2H,25H,0E6H,7H,0C2H,0C4H,27H,0C9H,0F5H	;'> ..':.%....'..
 	DB	5FH,0EH,5H,0CDH,5H,0H,0F1H,21H,0D2H,25H,0FEH,0AH,0C2H,0E5H,27H,36H	;_......!.%....'6
 	DB	0H,0C9H,0FEH,20H,0D8H,34H	;... .4
+
+;128-byte disk sector staging buffer (DMA for partial I/O)
 SECBUF:
 	DB	0C9H,0AFH,32H,0D2H,25H,32H,5DH,30H,32H,65H,30H,32H,64H,30H,32H,67H	;..2.%2]02e02d02g
 	DB	30H,32H,0B5H,25H,3AH,5CH,0H,0FEH,20H,0CAH,3DH,29H,0EH,19H,0CDH,5H	;02.%:\.. .=)....

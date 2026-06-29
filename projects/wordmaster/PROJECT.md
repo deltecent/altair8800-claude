@@ -40,6 +40,11 @@ seeds / labels / region overrides, and `disasm.py` emits the `.ASM`.
 
 ## Readability
 
+- Every labelled routine/variable gets a comment in `WM.ASM`: `disasm.py`
+  prints a one-line description above each label (harvested from the inline
+  `#` comments on the `LABELS` entries via `wm_map.LABEL_DESCS` — single source
+  of truth), and the important routines additionally carry multi-line
+  `BLOCK_COMMENTS` write-ups (the one-liner is suppressed when a block exists).
 - `disasm.py` renders `MVI A,d8` / `CPI d8` console-character immediates as named
   control-char EQUs (`CR` `LF` `ESC` `TAB` `BS` `BEL` `EOF`(^Z) `DEL`, from
   `wm_map.CHAR_EQUS`) or `'c'` literals; counts/masks and the four entries in

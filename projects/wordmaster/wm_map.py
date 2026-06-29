@@ -449,6 +449,30 @@ LABELS = {
     0x2034: 'DELRST',   # delete the FCB's file, then ZERORR (prep a fresh file)
 }
 
+# Per-label one-line descriptions for the .ASM, harvested from the inline
+# comments on the LABELS entries above (single source of truth -- no
+# duplication).  disasm.py prints these above each labelled routine/variable
+# that does not already have a fuller BLOCK_COMMENTS write-up.
+import re as _re
+
+def _parse_label_descs():
+    descs = {}
+    try:
+        with open(__file__, 'r') as _f:
+            _src = _f.read()
+    except OSError:
+        return descs
+    m = _re.search(r'\nLABELS = \{\n(.*?)\n\}\n', _src, _re.S)
+    if not m:
+        return descs
+    for line in m.group(1).splitlines():
+        lm = _re.match(r"\s*0x([0-9A-Fa-f]+)\s*:\s*'[^']*'\s*,?\s*#\s*(.+)", line)
+        if lm:
+            descs[int(lm.group(1), 16)] = lm.group(2).strip()
+    return descs
+
+LABEL_DESCS = _parse_label_descs()
+
 LINE_COMMENTS = {}
 
 BLOCK_COMMENTS = {

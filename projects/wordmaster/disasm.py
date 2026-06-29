@@ -137,7 +137,7 @@ class Disassembler:
     CHAR_OPS = frozenset({0x3E, 0xFE})
 
     def __init__(self, data, regions, labels, line_comments, block_comments,
-                 force_numeric, char_equs=None):
+                 force_numeric, char_equs=None, label_descs=None):
         self.data = data
         self.org = ORG
         self.end = ORG + len(data)
@@ -145,6 +145,7 @@ class Disassembler:
         self.labels = dict(labels)              # addr -> name (overrides)
         self.line_comments = line_comments      # addr -> str (end-of-line)
         self.block_comments = block_comments    # addr -> str (block, before)
+        self.label_descs = dict(label_descs or {})  # addr -> one-line description
         self.force_numeric = set(force_numeric) # instr-addr -> keep operand numeric
         self.char_equs = dict(char_equs or {})  # byte value -> control-char EQU name
         self.used_char_equs = set()             # char EQU values actually emitted
@@ -330,12 +331,17 @@ class Disassembler:
         return placed
 
     def _emit_label(self, body, a):
+        lab = self.label_for(a)
         bc = self.block_comments.get(a)
         if bc:
             body.append('')
             for cl in bc.split('\n'):
                 body.append(f';{cl}' if cl and not cl.startswith(';') else cl)
-        lab = self.label_for(a)
+        elif lab and a in self.label_descs:
+            # one-line "what this routine/variable does" comment, drawn from the
+            # LABELS inline comment in wm_map.py (full write-ups use BLOCK_COMMENTS)
+            body.append('')
+            body.append(f';{self.label_descs[a]}')
         if lab:
             body.append(f'{lab}:')
             self.placed_labels.add(a)
@@ -419,7 +425,8 @@ def main():
     data = load_image()
     d = Disassembler(data, wm_map.REGIONS, wm_map.LABELS,
                      wm_map.LINE_COMMENTS, wm_map.BLOCK_COMMENTS,
-                     wm_map.FORCE_NUMERIC, getattr(wm_map, 'CHAR_EQUS', {}))
+                     wm_map.FORCE_NUMERIC, getattr(wm_map, 'CHAR_EQUS', {}),
+                     getattr(wm_map, 'LABEL_DESCS', {}))
     d.scan()
     src = d.emit()
     with open(OUT, 'w') as f:
