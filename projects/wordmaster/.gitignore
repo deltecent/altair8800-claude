@@ -4,3 +4,6 @@
 
 # Local Claude settings
 /.claude/settings.local.json
+
+# Editor swap files
+.*.sw[op]

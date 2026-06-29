@@ -76,6 +76,39 @@ LABELS = {
     0x2028: 'DELF',     # BDOS delete
     0x203A: 'MAKEF',    # BDOS make;  FATAL 'DIRECTORY FULL' on failure
     0x208C: 'RENF',     # BDOS rename; FATAL 'RENAME FAILURE' on failure
+    # edit-mode keystroke dispatch (see KEYDISP block comment)
+    0x119F: 'KEYDISP',  # main edit-mode keystroke dispatcher
+    0x269F: 'CURKEY',   # the keystroke being dispatched
+    0x153A: 'INSCHR',   # insert printable char (also ^I tab)
+    0x1448: 'RUBOUT',   # DEL (7FH) / ^_ : delete char left
+    # VKTAB[key] handlers, named by their control key (^@=KEYAT .. ^_).
+    # Aliases share a handler: ^S=^H, ^L=^D, ^V=^@, ^]=^P.
+    0x1345: 'KEYAT',   # ^@  (also ^V)
+    0x126D: 'KEYA',    # ^A
+    0x1289: 'KEYB',    # ^B
+    0x142C: 'KEYC',    # ^C
+    0x1216: 'KEYD',    # ^D  (also ^L)
+    0x1303: 'KEYE',    # ^E
+    0x123F: 'KEYF',    # ^F
+    0x14EC: 'KEYG',    # ^G
+    0x122A: 'KEYH',    # ^H  (also ^S)
+    0x1954: 'KEYJ',    # ^J
+    0x14DD: 'KEYK',    # ^K
+    0x15AB: 'KEYM',    # ^M
+    0x1594: 'KEYN',    # ^N
+    0x150B: 'KEYO',    # ^O
+    0x151A: 'KEYP',    # ^P  (also ^])
+    0x12B6: 'KEYQ',    # ^Q
+    0x1414: 'KEYR',    # ^R
+    0x1476: 'KEYT',    # ^T
+    0x14BF: 'KEYU',    # ^U
+    0x1409: 'KEYW',    # ^W
+    0x12C1: 'KEYX',    # ^X
+    0x14CE: 'KEYY',    # ^Y
+    0x137C: 'KEYZ',    # ^Z
+    0x1205: 'KEYESC',  # ^[  (ESC)
+    0x1460: 'KEYFS',   # ^\
+    0x1346: 'KEYRS',   # ^^
 }
 
 LINE_COMMENTS = {}
@@ -101,6 +134,12 @@ BLOCK_COMMENTS = {
     0x2028: "DELF -- BDOS delete the file named by the FCB.",
     0x203A: "MAKEF -- BDOS create the file; FATAL 'DIRECTORY FULL' if it fails.",
     0x208C: "RENF -- BDOS rename the file; FATAL 'RENAME FAILURE' if it fails.",
+    0x119F: ("KEYDISP -- edit-mode keystroke dispatcher.  Reads the next key into\n"
+             "CURKEY (269F).  7FH -> RUBOUT; >=20H (printable) -> INSCHR; else the\n"
+             "key (00..1FH) indexes VKTAB and the handler is entered via PCHL."),
+    0x11C5: ("VKTAB -- control-key handler table, one word per key ^@..^_ (00..1FH),\n"
+             "indexed by KEYDISP.  Some keys share a handler: ^S=^H, ^L=^D, ^V=^@,\n"
+             "^]=^P.  Handlers are labelled KEY<key> by their control character."),
 }
 
 FORCE_NUMERIC = set()

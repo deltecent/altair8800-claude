@@ -12,6 +12,7 @@ Usage:
     ../../simdrive/run disasm.py            # writes WM.ASM
 """
 import os
+import re
 
 IMAGE = "WM.COM"
 ORG = 0x0100
@@ -278,6 +279,14 @@ class Disassembler:
 
         # any referenced/explicit label that never got a LABEL: -> EQU
         all_labels = {**self.referenced, **self.labels}
+        # Guard: CP/M ASM symbols are [A-Z?@][A-Z0-9?@$]* (case-insensitive).
+        # An invalid char (e.g. '_') is silently mis-parsed, so a reference
+        # resolves to 0 and the build is no longer byte-exact.  Fail loudly.
+        for a, nm in all_labels.items():
+            if not re.fullmatch(r'[A-Za-z?@][A-Za-z0-9?@$]*', nm):
+                raise ValueError(
+                    f'label {nm!r} at {num(a)} is not a valid CP/M ASM symbol '
+                    f'(allowed: letters, digits, ? @ $; no underscore)')
         unplaced = [(nm, a) for a, nm in sorted(all_labels.items())
                     if a not in self.placed_labels]
         equs = [f'{nm}\tEQU\t{num(a)}' for nm, a in unplaced]
