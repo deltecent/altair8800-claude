@@ -38,6 +38,21 @@ round-trips.
   arrow keys arrive intact over the pty (see the repo `SIMULATOR.md` "Driving
   full-screen programs").
 
+## Documentation
+
+`README.md` (overview) and `VIEDIT.md` (the end-user manual) describe the
+editor itself, not the port. Each `.pdf` is the rendered form of its `.md` and
+they are **committed as synced pairs** — regenerate the PDF whenever you edit
+the Markdown:
+
+```bash
+pandoc VIEDIT.md -f gfm -s --embed-resources -c vi.css -o VIEDIT.html
+"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" \
+  --headless=new --disable-gpu --no-pdf-header-footer \
+  --print-to-pdf=VIEDIT.pdf "file://$PWD/VIEDIT.html"
+rm VIEDIT.html
+```
+
 ## Port notes (differences from the cpm_sim original)
 
 The cpm_sim `smoke_vi.py` ran an in-process Python emulator, so it could keep
@@ -64,6 +79,9 @@ prompt, so the port adapts the `Editor` harness:
 
 | Path | What |
 |------|------|
+| `README.md` / `README.pdf` | overview: what VIEDIT is, running it, limitations, build |
+| `VIEDIT.md` / `VIEDIT.pdf` | the full end-user manual |
+| `vi.css` | print stylesheet for the PDF render |
 | `build_vi.py` | the build driver (simdrive, full speed); targets VIEDIT / KEYTST / SCRTST |
 | `smoke_vi.py` | the full-screen smoke test (per-editor sims, slow throttle) |
 | `src/VI*.MAC`, `src/VI.INC` | VIEDIT source modules |
