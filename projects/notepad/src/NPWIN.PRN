@@ -1,0 +1,923 @@
+	MACRO-80 3.44	09-Dec-81	PAGE	1
+
+
+                                ;============================================================
+                                ; FILE:    VIWIN.MAC
+                                ; PROJECT: VIEDIT (viedit2/)
+                                ; MODULE:  Line-navigation primitives over the resident gap buffer (VIBUF).
+                                ;------------------------------------------------------------
+                                ; RAM-ONLY: the whole file lives resident in the gap buffer (oversize files are
+                                ; refused up front by VIFILEIO/FIOPEN).  There is no window, no slide, no scratch
+                                ; file -- the cursor line within the screen window IS its absolute file line.
+                                ; This module is pure in-RAM line moves and absolute-line positioning.
+                                ;------------------------------------------------------------
+                                ; EXPORTS: WININIT; GBMVDN GBMVUP GBPGDN GBPGUP GBGOTOL (line navigation);
+                                ;          CURLN CURWLN CURCOL CURDCO (cursor line/column); GBNLNS (total
+                                ;          lines, cached); NLNVAL (state).
+                                ;============================================================
+                         C              INCLUDE NP.INC
+                         C      ;============================================================
+                         C      ; FILE:    VI.INC
+                         C      ; PROJECT: VIEDIT -- vi-style CP/M editor (clean-foundation rebuild; built
+                         C      ;          in the viedit2/ directory, produces VIEDIT.COM)
+                         C      ; CPU:     Intel 8080 (strict -- no Z80 extensions)
+                         C      ; ASSEMBLER: Microsoft M80
+                         C      ;------------------------------------------------------------
+                         C      ; Shared equates for all VIEDIT modules. INCLUDE first in every .MAC.
+                         C      ; See DESIGN.md for the architecture.
+                         C      ;
+                         C      ; MODULES (link order):
+                         C      ;   VI.MAC       entry, TPA sizing, main loop, terminal autodetect, globals
+                         C      ;   VISCREEN.MAC VT100 output, screen redraw
+                         C      ;   VIKEY.MAC    key decoder
+                         C      ;   VIBUF.MAC    gap buffer text engine (verbatim CRLF storage)
+                         C      ;   VIWIN.MAC    in-RAM line-navigation primitives
+                         C      ;   VIFILEIO.MAC load (block copy), save (stream + ^Z pad)
+                         C      ;   VICMD.MAC    command dispatch + motions
+                         C      ;   VICMDOPS.MAC operators d/c/y, insert/replace handlers
+                         C      ;   VICMDEXC.MAC ex command line (:), :r/:w/:e/:stat
+                         C      ;   VICMDSCH.MAC find-char (f F t T), /?nN, *#, fast search, %
+                         C      ;   VICMDUND.MAC undo (u), repeat (.), shift (>> <<), marks
+                         C      ;   VICMDSUB.MAC ex substitute (:s)
+                         C      ;   VICMDDAT.MAC shared data: vars, messages, CMDTAB/ACTTAB, BLDTS
+                         C      ;   VIEND.MAC    BMDEND marker (linked last)
+                         C      ; VICMD was split by feature so each source file stays editable on the CP/M box
+                         C      ; (<= ~44 KB) and the single L80 command fits CP/M's ~127-char console line.
+                         C      ;============================================================
+                         C      
+                         C      ;------------------------------------------------------------
+                         C      ; CP/M SYSTEM ADDRESSES
+                         C      ;------------------------------------------------------------
+  0005                   C      BDOS    EQU     0005H           ; BDOS entry point
+  0000                   C      WBOOT   EQU     0000H           ; warm boot / exit to CP/M
+  005C                   C      DFTFCB  EQU     005CH           ; default FCB (command argument 1)
+  0080                   C      CMDTAIL EQU     0080H           ; command tail / default DMA
+                         C      
+                         C      ;------------------------------------------------------------
+                         C      ; BDOS FUNCTION NUMBERS
+                         C      ;------------------------------------------------------------
+  0001                   C      BF_CONIN  EQU   1               ; console input (blocking)
+	MACRO-80 3.44	09-Dec-81	PAGE	1-1
+
+
+  0002                   C      BF_CONOUT EQU   2               ; console output: E = char
+  0006                   C      BF_RAWIO  EQU   6               ; direct console I/O
+  0009                   C      BF_PRTSTR EQU   9               ; print $-terminated string: DE = addr
+  000A                   C      BF_RDLINE EQU   10              ; buffered console line input
+  000B                   C      BF_CONST  EQU   11              ; console status
+  000F                   C      BF_FOPEN  EQU   15              ; open file: DE=FCB -> A=FFH if not found
+  0010                   C      BF_FCLOSE EQU   16              ; close file: DE=FCB
+  0013                   C      BF_FDEL   EQU   19              ; delete file: DE=FCB
+  0014                   C      BF_FREAD  EQU   20              ; sequential read: DE=FCB -> A=0 ok
+  0015                   C      BF_FWRITE EQU   21              ; sequential write: DE=FCB -> A=0 ok
+  0016                   C      BF_FMAKE  EQU   22              ; create file: DE=FCB -> A=FFH if dir full
+  0017                   C      BF_RENAME EQU   23              ; rename: DE=FCB pair [old 0..15][new 16..31]
+  0019                   C      BF_GETDSK EQU   25              ; get current disk -> A (0=A, 1=B, ...)
+  001A                   C      BF_SETDMA EQU   26              ; set DMA address: DE=addr
+  0021                   C      BF_READRN EQU   33              ; random read:  DE=FCB (r0/r1/r2 = record)
+  0022                   C      BF_WRITRN EQU   34              ; random write: DE=FCB
+  0023                   C      BF_FSIZE  EQU   35              ; compute file size -> FCB r0/r1/r2 = #records
+                         C      
+                         C      ;------------------------------------------------------------
+                         C      ; ASCII AND CP/M CONTROL CODES
+                         C      ;------------------------------------------------------------
+  0000                   C      NUL     EQU     00H             ; null (OUTSTR terminator)
+  0007                   C      BEL     EQU     07H             ; bell
+  0008                   C      BS      EQU     08H             ; backspace (Ctrl-H)
+  0009                   C      TAB     EQU     09H             ; horizontal tab
+  000A                   C      LF      EQU     0AH             ; line feed  -- the line TERMINATOR
+  000D                   C      CR      EQU     0DH             ; carriage return -- decoration before LF
+  001B                   C      ESC     EQU     1BH             ; escape
+  007F                   C      DEL     EQU     7FH             ; rubout / delete
+  001A                   C      CPMEOF  EQU     1AH             ; CP/M end-of-file marker (Ctrl-Z)
+                         C      
+                         C      ;------------------------------------------------------------
+                         C      ; STORAGE MODEL -- VERBATIM (see DESIGN.md D1)
+                         C      ;
+                         C      ; The buffer stores file bytes EXACTLY as on disk: CR, LF, ^Z, all of it.
+                         C      ; No transform on load or save (block I/O).
+                         C      ;
+                         C      ; THE LINE-ENDING INVARIANT (the single rule that makes verbatim safe):
+                         C      ;   * LF terminates a line.
+                         C      ;   * A CR immediately before that LF is part of the line break: never
+                         C      ;     displayed; the cursor crosses the whole CR,LF (or a bare LF) as ONE
+                         C      ;     unit and is NEVER left resting between the CR and the LF.
+                         C      ;   * Any CR not immediately before an LF is an ordinary content byte.
+                         C      ;   * ^Z marks logical end-of-text.
+                         C      ; Enforced by GBMVRT/GBMVLT (cross CRLF atomically); every other primitive
+                         C      ; relies on the cursor never being mid-pair.
+                         C      ;------------------------------------------------------------
+                         C      
+                         C      ;------------------------------------------------------------
+                         C      ; SCREEN LAYOUT (VT100 / ANSI) -- defaults; runtime-configurable later
+                         C      ;------------------------------------------------------------
+  0018                   C      SCRROWS EQU     24              ; terminal rows
+  0050                   C      SCRCOLS EQU     80              ; terminal columns
+  0017                   C      EDITROW EQU     23              ; edit-area rows (1..EDITROW)
+  0018                   C      STATROW EQU     24              ; status / ex / ^G row
+  00FF                   C      MAXCOLS EQU     255             ; max content bytes per displayed line
+	MACRO-80 3.44	09-Dec-81	PAGE	1-2
+
+
+                         C                                      ; (255 = the 1-byte cursor-column ceiling;
+                         C                                      ;  longer lines warned at load -- D7)
+  0008                   C      TABWID  EQU     8               ; tab stop interval
+  0104                   C      LNMAX   EQU     260             ; INRDLN line-buffer cap (MAXCOLS + CRLF + slack)
+                         C      
+                         C      ;------------------------------------------------------------
+                         C      ; BUFFER DESCRIPTOR FIELD OFFSETS (BD_xxx)
+                         C      ;
+                         C      ; One descriptor for the active buffer. CURBDP -> active descriptor.
+                         C      ; BDFLD: A = BD_xxx offset -> HL = field address.
+                         C      ;
+                         C      ;   R1:  base .. base+GAPBG-1        (text before cursor)
+                         C      ;   Gap: base+GAPBG .. base+GAPEN-1
+                         C      ;   R2:  base+GAPEN .. base+BSIZE-1  (text at/after cursor)
+                         C      ;   Char under cursor = R2[0] = byte at base+GAPEN.
+                         C      ;   BD_CSOFF == BD_GAPBG always.
+                         C      ;------------------------------------------------------------
+  0000                   C      BD_BSTAR EQU    0               ; (2) buffer base address
+  0002                   C      BD_BSIZE EQU    2               ; (2) buffer capacity in bytes
+  0004                   C      BD_GAPBG EQU    4               ; (2) gap start offset (= CSOFF)
+  0006                   C      BD_GAPEN EQU    6               ; (2) gap end offset (R2 head)
+  0008                   C      BD_TXEND EQU    8               ; (2) logical text length (R1+R2)
+  000A                   C      BD_TOPLN EQU    10              ; (2) top-of-screen line (window-relative, 0-based)
+  000C                   C      BD_CSROW EQU    12              ; (1) cursor screen row 0-based
+  000D                   C      BD_CSCOL EQU    13              ; (1) cursor byte column 0-based
+  000E                   C      BD_CSOFF EQU    14              ; (2) cursor byte offset (= BD_GAPBG)
+  0010                   C      BD_MRKBG EQU    16              ; (2) visual mark start (NO_MARK = unset)
+  0012                   C      BD_MRKEN EQU    18              ; (2) visual mark end   (NO_MARK = unset)
+  0014                   C      BD_MODIF EQU    20              ; (1) 1 = unsaved changes
+  0015                   C      BD_SPARE EQU    21              ; (1) reserved
+  0016                   C      BD_FNAME EQU    22              ; (12) drive(1) + name(8) + ext(3)
+  0022                   C      BD_SIZE  EQU    34              ; bytes per descriptor
+                         C      
+                         C      ;------------------------------------------------------------
+                         C      ; MEMORY / GAP CONSTANTS
+                         C      ;------------------------------------------------------------
+  2400                   C      MINMEM  EQU     9*1024          ; minimum gap buffer to run
+  0800                   C      MINGAP  EQU     0800H           ; gap kept free for editing headroom
+  FFFF                   C      NO_MARK EQU     0FFFFH          ; BD_MRKBG/BD_MRKEN sentinel
+                         C      
+                         C      ;------------------------------------------------------------
+                         C      ; FCB FIELD OFFSETS
+                         C      ;------------------------------------------------------------
+  0000                   C      FCB_DR  EQU     0               ; drive byte (0 = current)
+  0001                   C      FCB_FN  EQU     1               ; filename, 8 bytes
+  0009                   C      FCB_FT  EQU     9               ; extension, 3 bytes
+  000C                   C      FCB_EX  EQU     12              ; extent number
+  000D                   C      FCB_S1  EQU     13              ; bytes in last record
+  000E                   C      FCB_S2  EQU     14              ; extent high
+  000F                   C      FCB_RC  EQU     15              ; record count
+  0020                   C      FCB_CR  EQU     32              ; current record
+  0021                   C      FCB_R0  EQU     33              ; random record lo
+  0022                   C      FCB_R1  EQU     34              ; random record mid
+  0023                   C      FCB_R2  EQU     35              ; random record hi
+  0024                   C      FCB_SIZ EQU     36              ; total FCB size
+                         C      
+	MACRO-80 3.44	09-Dec-81	PAGE	1-3
+
+
+  0080                   C      RECSIZ  EQU     128             ; CP/M DMA record size
+                         C      
+                         C      ;------------------------------------------------------------
+                         C      ; EDITOR MODE CONSTANTS (EDMODE) -- used from Phase 4 on
+                         C      ;------------------------------------------------------------
+  0000                   C      EM_CMD  EQU     0               ; command mode (default)
+  0001                   C      EM_INS  EQU     1               ; insert mode
+  0002                   C      EM_RPL  EQU     2               ; replace mode
+  0003                   C      EM_EX   EQU     3               ; ex command line
+  0004                   C      EM_SRCH EQU     4               ; search entry
+                         C      
+  0028                   C      EXMAX   EQU     40              ; max chars on the ':' ex command line (EXBUF cap).
+                         C                                      ; Shared: EXBUF (VICMDDAT) is DS EXMAX+1, the ex
+                         C                                      ; reader (VICMDEXC) caps input at EXMAX.
+                         C      
+                         C      ;------------------------------------------------------------
+                         C      ; KEY DECODER -- GETKEY return types (B register) and action codes
+                         C      ; (C register when B = KT_ACT).  See VIKEY.MAC.
+                         C      ;------------------------------------------------------------
+  0000                   C      KT_NONE EQU     0               ; no key (unrecognised ESC sequence, discarded)
+  0001                   C      KT_ACT  EQU     1               ; C = ACT_xxx action code
+  0002                   C      KT_CHAR EQU     2               ; C = ASCII character (printable or control)
+                         C      
+  0001                   C      ACT_CURUP EQU   1               ; cursor up    (ESC[A / ESC OA)
+  0002                   C      ACT_CURDN EQU   2               ; cursor down  (ESC[B / ESC OB)
+  0003                   C      ACT_CURRT EQU   3               ; cursor right (ESC[C / ESC OC)
+  0004                   C      ACT_CURLT EQU   4               ; cursor left  (ESC[D / ESC OD)
+  0005                   C      ACT_LINST EQU   5               ; Home / line start (ESC[H / ESC[1~)
+  0006                   C      ACT_LINEN EQU   6               ; End  / line end   (ESC[F / ESC[4~)
+  0007                   C      ACT_PGUP  EQU   7               ; page up   (ESC[5~)
+  0008                   C      ACT_PGDN  EQU   8               ; page down (ESC[6~)
+  0009                   C      ACT_INS   EQU   9               ; Insert key (ESC[2~)
+  000A                   C      ACT_DEL   EQU   10              ; Delete key (ESC[3~)
+  000B                   C      ACT_ESC   EQU   11              ; lone ESC (after timeout)
+  000B                   C      ACT_MAX   EQU   11              ; highest defined action code
+                         C      
+  01F4                   C      ESCTMO  EQU     500             ; polls before a lone ESC is confirmed
+                         C      
+                         C      ;------------------------------------------------------------
+                         C      ; UNDO record type codes (UNDOTYP) + capacity.  Shared so the undo engine
+                         C      ; and its callers in other modules agree on the constants.  See VICMDUND.
+                         C      ;------------------------------------------------------------
+  0000                   C      UT_NONE EQU     0               ; no recorded change (undo is a no-op)
+  0001                   C      UT_INS  EQU     1               ; text was inserted -> undo deletes it
+  0002                   C      UT_DEL  EQU     2               ; text was deleted  -> undo reinserts it
+  03E8                   C      UBMAX   EQU     1000            ; max bytes recordable in UNDOBUF (< its DS size)
+                                
+                                        EXTRN   GBPKRT, GBPKLT, GBMVRT, GBMVLT, GBLDHW
+                                        EXTRN   GBSTHW, GBMVTOP
+                                        EXTRN   GBMLNS, GBMLNE
+                                
+                                        PUBLIC  WININIT
+                                        PUBLIC  GBMVDN, GBMVUP, CURLN, CURWLN, CURCOL, CURDCO
+                                        PUBLIC GBGOTOL
+                                        PUBLIC  GBNLNS, NLNVAL
+                                
+	MACRO-80 3.44	09-Dec-81	PAGE	1-4
+
+
+  0000'                                 CSEG
+                                
+                                ;============================================================
+                                ; WININIT - reset the line-position caches (call once after FIOPEN).
+                                ;============================================================
+  0000'                         WININIT:
+  0000'   AF                            XRA     A
+  0001'   32 0310'                      STA     CLNVAL          ; invalidate the CURLN cache
+  0004'   32 0319'                      STA     NLNVAL          ; invalidate the total-line-count cache
+  0007'   C9                            RET
+                                
+                                ;============================================================
+                                ; GBMVDN - move cursor to the START of the next line (column 0).
+                                ; Exit: A=0 moved; A=1 already on the last line of the file (cursor unchanged).
+                                ;============================================================
+  0008'                         GBMVDN:
+                                        ; remember the cursor offset so we can restore on a no-move
+  0008'   3E 0E                         MVI     A,BD_CSOFF
+  000A'   CD 0000*                      CALL    GBLDHW
+  000D'   22 031C'                      SHLD    NAVSAV
+  0010'   CD 0000*                      CALL    GBMLNE          ; cursor -> just before this line's break
+  0013'   CD 0000*                      CALL    GBPKRT          ; A = break byte (CR / LF) or FF at EOB
+  0016'   FE FF                         CPI     0FFH
+  0018'   CA 0028'                      JZ      GBMVDN_E        ; no terminator -> last line of file
+  001B'   CD 0000*                      CALL    GBMVRT          ; cross CR,LF (or bare LF) atomically
+  001E'   CD 0000*                      CALL    GBPKRT
+  0021'   FE FF                         CPI     0FFH
+  0023'   CA 0028'                      JZ      GBMVDN_E        ; crossed the final terminator -> at EOB, no next
+  0026'   AF                            XRA     A               ; landed on a real next line
+  0027'   C9                            RET
+  0028'                         GBMVDN_E:
+                                        ; restore the saved cursor offset (no move)
+  0028'   CD 004F'                      CALL    NAVRST
+  002B'   3E 01                         MVI     A,1
+  002D'   C9                            RET
+                                
+                                ;============================================================
+                                ; GBMVUP - move cursor to the START of the previous line (column 0).
+                                ; Exit: A=0 moved; A=1 already on the first line of the file.
+                                ;============================================================
+  002E'                         GBMVUP:
+  002E'   3E 0E                         MVI     A,BD_CSOFF
+  0030'   CD 0000*                      CALL    GBLDHW
+  0033'   22 031C'                      SHLD    NAVSAV
+  0036'   CD 0000*                      CALL    GBMLNS          ; cursor -> start of current line
+  0039'   CD 0000*                      CALL    GBPKLT          ; A = byte before (prev line's LF) or FF at BOB
+  003C'   FE FF                         CPI     0FFH
+  003E'   CA 0049'                      JZ      GBMVUP_E        ; first line of file -> no move
+                                        ; cross the break back, then go to that line's start
+  0041'   CD 0000*                      CALL    GBMVLT          ; cross LF (and CR) -> end of previous line
+  0044'   CD 0000*                      CALL    GBMLNS          ; -> start of previous line
+  0047'   AF                            XRA     A
+  0048'   C9                            RET
+  0049'                         GBMVUP_E:
+  0049'   CD 004F'                      CALL    NAVRST
+  004C'   3E 01                         MVI     A,1
+	MACRO-80 3.44	09-Dec-81	PAGE	1-5
+
+
+  004E'   C9                            RET
+                                
+                                ;------------------------------------------------------------
+                                ; NAVRST - restore the cursor to the offset saved in NAVSAV, by moving left
+                                ; or right one position at a time until BD_CSOFF == NAVSAV.
+                                ;------------------------------------------------------------
+  004F'                         NAVRST:
+  004F'   3E 0E                         MVI     A,BD_CSOFF
+  0051'   CD 0000*                      CALL    GBLDHW          ; HL = current CSOFF
+  0054'   EB                            XCHG                    ; DE = current
+  0055'   2A 031C'                      LHLD    NAVSAV          ; HL = target
+                                        ; compare
+  0058'   7D                            MOV     A,L
+  0059'   93                            SUB     E
+  005A'   4F                            MOV     C,A
+  005B'   7C                            MOV     A,H
+  005C'   9A                            SBB     D
+  005D'   B1                            ORA     C
+  005E'   C8                            RZ                      ; equal -> done
+                                        ; if target > current move right, else left
+  005F'   7C                            MOV     A,H
+  0060'   92                            SUB     D
+  0061'   C2 0066'                      JNZ     NR_HI
+  0064'   7D                            MOV     A,L
+  0065'   93                            SUB     E
+  0066'                         NR_HI:
+  0066'   D2 006F'                      JNC     NR_RT           ; target >= current
+  0069'   CD 0000*                      CALL    GBMVLT
+  006C'   C3 004F'                      JMP     NAVRST
+  006F'                         NR_RT:
+  006F'   CD 0000*                      CALL    GBMVRT
+  0072'   C3 004F'                      JMP     NAVRST
+                                
+                                ;============================================================
+                                ; CURLN  -> HL = absolute current line (0-based) = LFs in R1 (base[0,GAPBG)).
+                                ;
+                                ; A full scan of base[0,GAPBG) is O(bytes-before-cursor), paid on EVERY call
+                                ; (VADJ calls it once per keystroke).  An incremental cache avoids it: keep
+                                ; (gapbg, gapen, curln) and update
+                                ; by scanning only the bytes that crossed the gap since the last call --
+                                ;   * gapbg grew: the new R1 bytes are base[old_gapbg, gapbg); count + add.
+                                ;     This is correct no matter how we got there (move-right and/or insert), as
+                                ;     R1 = base[0,gapbg) is always valid content.
+                                ;   * gapbg shrank by a PURE gap shift (gapen shrank by the same amount = a
+                                ;     left move, no edit): the bytes that left R1 are now at the R2 head
+                                ;     base[gapen, gapen+d); count + subtract.
+                                ;   * gapbg unchanged: R1 unchanged -> curln unchanged.
+                                ;   * any other shrink (a delete): fall back to a full scan.
+                                ; Windowed files always full-scan (a slide rewrites the buffer).  WININIT
+                                ; invalidates the cache (CLNVAL=0).
+                                ;============================================================
+  0075'                         CURLN:
+  0075'   3A 0310'                      LDA     CLNVAL
+  0078'   B7                            ORA     A
+  0079'   CA 0105'                      JZ      CLNFULL         ; cache cold
+  007C'   3E 04                         MVI     A,BD_GAPBG
+	MACRO-80 3.44	09-Dec-81	PAGE	1-6
+
+
+  007E'   CD 0000*                      CALL    GBLDHW          ; HL = cur gapbg
+  0081'   22 0317'                      SHLD    CLNTMP
+  0084'   EB                            XCHG                    ; DE = cur gapbg
+  0085'   2A 0311'                      LHLD    CLNGBG          ; HL = cached gapbg
+  0088'   7B                            MOV     A,E
+  0089'   95                            SUB     L
+  008A'   4F                            MOV     C,A
+  008B'   7A                            MOV     A,D
+  008C'   9C                            SBB     H
+  008D'   47                            MOV     B,A             ; BC = cur - cached  (signed)
+  008E'   B1                            ORA     C
+  008F'   CA 0101'                      JZ      CLNRET          ; cur == cached -> curln unchanged
+  0092'   78                            MOV     A,B
+  0093'   B7                            ORA     A
+  0094'   FA 00B0'                      JM      CLNLEFT         ; cur < cached
+                                        ; cur > cached: add LFs in base[cached_gapbg, cur_gapbg)
+  0097'   C5                            PUSH    B               ; count
+  0098'   3E 00                         MVI     A,BD_BSTAR
+  009A'   CD 0000*                      CALL    GBLDHW
+  009D'   EB                            XCHG                    ; DE = base
+  009E'   2A 0311'                      LHLD    CLNGBG
+  00A1'   19                            DAD     D               ; HL = base + cached_gapbg
+  00A2'   C1                            POP     B               ; BC = count
+  00A3'   CD 0142'                      CALL    CLNCNT          ; DE = LF count
+  00A6'   2A 0315'                      LHLD    CLNCUR
+  00A9'   19                            DAD     D
+  00AA'   22 0315'                      SHLD    CLNCUR
+  00AD'   C3 00F3'                      JMP     CLNUPD
+  00B0'                         CLNLEFT:
+                                        ; safe only if the gap merely shifted left (a move): cached_gapen -
+                                        ; cur_gapen == cached_gapbg - cur_gapbg.  Else fall back to a full scan.
+  00B0'   3E 06                         MVI     A,BD_GAPEN
+  00B2'   CD 0000*                      CALL    GBLDHW          ; HL = cur gapen
+  00B5'   EB                            XCHG                    ; DE = cur gapen
+  00B6'   2A 0313'                      LHLD    CLNGEN
+  00B9'   7D                            MOV     A,L
+  00BA'   93                            SUB     E
+  00BB'   4F                            MOV     C,A
+  00BC'   7C                            MOV     A,H
+  00BD'   9A                            SBB     D
+  00BE'   47                            MOV     B,A             ; BC = cached_gapen - cur_gapen
+  00BF'   2A 0311'                      LHLD    CLNGBG
+  00C2'   EB                            XCHG                    ; DE = cached gapbg
+  00C3'   2A 0317'                      LHLD    CLNTMP          ; HL = cur gapbg
+  00C6'   7B                            MOV     A,E
+  00C7'   95                            SUB     L
+  00C8'   6F                            MOV     L,A
+  00C9'   7A                            MOV     A,D
+  00CA'   9C                            SBB     H
+  00CB'   67                            MOV     H,A             ; HL = cached_gapbg - cur_gapbg = d
+  00CC'   7D                            MOV     A,L
+  00CD'   B9                            CMP     C
+  00CE'   C2 0105'                      JNZ     CLNFULL
+  00D1'   7C                            MOV     A,H
+  00D2'   B8                            CMP     B
+  00D3'   C2 0105'                      JNZ     CLNFULL         ; gap size changed (a delete) -> full scan
+	MACRO-80 3.44	09-Dec-81	PAGE	1-7
+
+
+                                        ; pure left move by d: subtract LFs now at the R2 head base[cur_gapen, +d)
+  00D6'   E5                            PUSH    H               ; d (count)
+  00D7'   3E 06                         MVI     A,BD_GAPEN
+  00D9'   CD 0000*                      CALL    GBLDHW
+  00DC'   EB                            XCHG                    ; DE = cur gapen
+  00DD'   3E 00                         MVI     A,BD_BSTAR
+  00DF'   CD 0000*                      CALL    GBLDHW
+  00E2'   19                            DAD     D               ; HL = base + cur_gapen
+  00E3'   C1                            POP     B               ; BC = d
+  00E4'   CD 0142'                      CALL    CLNCNT          ; DE = LF count
+  00E7'   2A 0315'                      LHLD    CLNCUR
+  00EA'   7D                            MOV     A,L
+  00EB'   93                            SUB     E
+  00EC'   6F                            MOV     L,A
+  00ED'   7C                            MOV     A,H
+  00EE'   9A                            SBB     D
+  00EF'   67                            MOV     H,A
+  00F0'   22 0315'                      SHLD    CLNCUR
+  00F3'                         CLNUPD:
+  00F3'   2A 0317'                      LHLD    CLNTMP
+  00F6'   22 0311'                      SHLD    CLNGBG
+  00F9'   3E 06                         MVI     A,BD_GAPEN
+  00FB'   CD 0000*                      CALL    GBLDHW
+  00FE'   22 0313'                      SHLD    CLNGEN
+  0101'                         CLNRET:
+  0101'   2A 0315'                      LHLD    CLNCUR
+  0104'   C9                            RET
+  0105'                         CLNFULL:
+  0105'   3E 04                         MVI     A,BD_GAPBG
+  0107'   CD 0000*                      CALL    GBLDHW
+  010A'   EB                            XCHG                    ; DE = GAPBG (remaining count)
+  010B'   3E 00                         MVI     A,BD_BSTAR
+  010D'   CD 0000*                      CALL    GBLDHW          ; HL = base (scan ptr)
+  0110'   01 0000                       LXI     B,0             ; BC = LF count
+  0113'                         CLN_LP:
+  0113'   7A                            MOV     A,D
+  0114'   B3                            ORA     E
+  0115'   CA 0124'                      JZ      CLN_DN
+  0118'   7E                            MOV     A,M
+  0119'   FE 0A                         CPI     LF
+  011B'   C2 011F'                      JNZ     CLN_NX
+  011E'   03                            INX     B
+  011F'                         CLN_NX:
+  011F'   23                            INX     H
+  0120'   1B                            DCX     D
+  0121'   C3 0113'                      JMP     CLN_LP
+  0124'                         CLN_DN:
+  0124'   60                            MOV     H,B
+  0125'   69                            MOV     L,C             ; HL = curln = LF count
+  0126'   22 0315'                      SHLD    CLNCUR
+  0129'   3E 01                         MVI     A,1
+  012B'   32 0310'                      STA     CLNVAL
+  012E'   3E 04                         MVI     A,BD_GAPBG
+  0130'   CD 0000*                      CALL    GBLDHW
+  0133'   22 0311'                      SHLD    CLNGBG
+  0136'   3E 06                         MVI     A,BD_GAPEN
+	MACRO-80 3.44	09-Dec-81	PAGE	1-8
+
+
+  0138'   CD 0000*                      CALL    GBLDHW
+  013B'   22 0313'                      SHLD    CLNGEN
+  013E'   2A 0315'                      LHLD    CLNCUR
+  0141'   C9                            RET
+                                
+                                ; CLNCNT - count LF bytes in [HL, HL+BC).  Exit: DE = count.  Clobbers A,B,C,H,L.
+  0142'                         CLNCNT:
+  0142'   11 0000                       LXI     D,0
+  0145'                         CLC_LP:
+  0145'   78                            MOV     A,B
+  0146'   B1                            ORA     C
+  0147'   C8                            RZ
+  0148'   7E                            MOV     A,M
+  0149'   FE 0A                         CPI     LF
+  014B'   C2 014F'                      JNZ     CLC_NX
+  014E'   13                            INX     D
+  014F'                         CLC_NX:
+  014F'   23                            INX     H
+  0150'   0B                            DCX     B
+  0151'   C3 0145'                      JMP     CLC_LP
+                                
+                                ;============================================================
+                                ; GBNLNS -> total line count of the file (1-based), for ^G display (D4: total
+                                ; computed lazily and cached).  Cached in NLNCNT; NLNVAL=1 when valid.  SETMOD
+                                ; (VIBUF, the single mutation chokepoint) clears NLNVAL on every edit, and
+                                ; WININIT clears it on load -- so the cache cannot go stale.
+                                ;
+                                ; The whole file is in RAM, so total = (LFs in R1+R2), plus one if the final
+                                ; logical byte is not an LF (an unterminated last line); the empty buffer counts
+                                ; as 1 line.
+                                ;
+                                ; Exit: CY clear + HL = total (>=1).  (The CY-set "unknown" case is a vestige of
+                                ; the removed windowing engine and never occurs now.)
+                                ;============================================================
+  0154'                         GBNLNS:
+  0154'   3A 0319'                      LDA     NLNVAL
+  0157'   B7                            ORA     A
+  0158'   C2 01E9'                      JNZ     GNL_HIT         ; cache still valid
+                                        ; --- LFs in R1 = base[0, GAPBG) ---
+  015B'   3E 00                         MVI     A,BD_BSTAR
+  015D'   CD 0000*                      CALL    GBLDHW          ; HL = base
+  0160'   E5                            PUSH    H
+  0161'   3E 04                         MVI     A,BD_GAPBG
+  0163'   CD 0000*                      CALL    GBLDHW          ; HL = GAPBG (R1 length)
+  0166'   44                            MOV     B,H
+  0167'   4D                            MOV     C,L             ; BC = R1 length
+  0168'   E1                            POP     H               ; HL = base
+  0169'   CD 0142'                      CALL    CLNCNT          ; DE = LFs in R1
+  016C'   EB                            XCHG                    ; HL = LFs in R1
+  016D'   22 031A'                      SHLD    NLNCNT
+                                        ; --- LFs in R2 = base[GAPEN, BSIZE) ---
+  0170'   3E 06                         MVI     A,BD_GAPEN
+  0172'   CD 0000*                      CALL    GBLDHW          ; HL = GAPEN
+  0175'   EB                            XCHG                    ; DE = GAPEN
+  0176'   3E 00                         MVI     A,BD_BSTAR
+  0178'   CD 0000*                      CALL    GBLDHW          ; HL = base
+	MACRO-80 3.44	09-Dec-81	PAGE	1-9
+
+
+  017B'   19                            DAD     D               ; HL = base + GAPEN (R2 start)
+  017C'   E5                            PUSH    H               ; save R2 start
+  017D'   3E 02                         MVI     A,BD_BSIZE
+  017F'   CD 0000*                      CALL    GBLDHW          ; HL = BSIZE
+  0182'   7D                            MOV     A,L
+  0183'   93                            SUB     E               ; (BSIZE - GAPEN) lo  (DE still = GAPEN)
+  0184'   4F                            MOV     C,A
+  0185'   7C                            MOV     A,H
+  0186'   9A                            SBB     D
+  0187'   47                            MOV     B,A             ; BC = R2 length
+  0188'   E1                            POP     H               ; HL = R2 start
+  0189'   CD 0142'                      CALL    CLNCNT          ; DE = LFs in R2
+  018C'   2A 031A'                      LHLD    NLNCNT
+  018F'   19                            DAD     D               ; HL = total LFs (R1 + R2)
+  0190'   22 031A'                      SHLD    NLNCNT
+                                        ; --- final-line adjustment ---
+  0193'   3E 08                         MVI     A,BD_TXEND
+  0195'   CD 0000*                      CALL    GBLDHW          ; HL = TXEND
+  0198'   7C                            MOV     A,H
+  0199'   B5                            ORA     L
+  019A'   C2 01A6'                      JNZ     GNL_NE
+  019D'   21 0001                       LXI     H,1             ; empty buffer = 1 line
+  01A0'   22 031A'                      SHLD    NLNCNT
+  01A3'   C3 01E4'                      JMP     GNL_SET
+  01A6'                         GNL_NE:
+                                        ; last logical byte: R2's last if R2 non-empty, else R1's last.
+  01A6'   3E 06                         MVI     A,BD_GAPEN
+  01A8'   CD 0000*                      CALL    GBLDHW          ; HL = GAPEN
+  01AB'   EB                            XCHG                    ; DE = GAPEN
+  01AC'   3E 02                         MVI     A,BD_BSIZE
+  01AE'   CD 0000*                      CALL    GBLDHW          ; HL = BSIZE
+  01B1'   7D                            MOV     A,L
+  01B2'   93                            SUB     E
+  01B3'   4F                            MOV     C,A
+  01B4'   7C                            MOV     A,H
+  01B5'   9A                            SBB     D
+  01B6'   B1                            ORA     C               ; (BSIZE - GAPEN) == 0 ?
+  01B7'   CA 01CA'                      JZ      GNL_R1L         ; R2 empty -> last byte is in R1
+                                        ; R2 non-empty: last byte = base[BSIZE - 1]
+  01BA'   3E 00                         MVI     A,BD_BSTAR
+  01BC'   CD 0000*                      CALL    GBLDHW          ; HL = base
+  01BF'   EB                            XCHG                    ; DE = base
+  01C0'   3E 02                         MVI     A,BD_BSIZE
+  01C2'   CD 0000*                      CALL    GBLDHW          ; HL = BSIZE
+  01C5'   19                            DAD     D               ; HL = base + BSIZE
+  01C6'   2B                            DCX     H               ; HL = base + BSIZE - 1
+  01C7'   C3 01D7'                      JMP     GNL_LB
+  01CA'                         GNL_R1L:
+                                        ; R2 empty and TXEND>0 -> R1 non-empty: last byte = base[GAPBG - 1]
+  01CA'   3E 00                         MVI     A,BD_BSTAR
+  01CC'   CD 0000*                      CALL    GBLDHW          ; HL = base
+  01CF'   EB                            XCHG                    ; DE = base
+  01D0'   3E 04                         MVI     A,BD_GAPBG
+  01D2'   CD 0000*                      CALL    GBLDHW          ; HL = GAPBG
+  01D5'   19                            DAD     D               ; HL = base + GAPBG
+  01D6'   2B                            DCX     H               ; HL = base + GAPBG - 1
+	MACRO-80 3.44	09-Dec-81	PAGE	1-10
+
+
+  01D7'                         GNL_LB:
+  01D7'   7E                            MOV     A,M             ; A = final logical byte
+  01D8'   FE 0A                         CPI     LF
+  01DA'   CA 01E4'                      JZ      GNL_SET         ; ends with LF -> total = LF count
+  01DD'   2A 031A'                      LHLD    NLNCNT
+  01E0'   23                            INX     H               ; final unterminated line
+  01E1'   22 031A'                      SHLD    NLNCNT
+  01E4'                         GNL_SET:
+  01E4'   3E 01                         MVI     A,1
+  01E6'   32 0319'                      STA     NLNVAL
+  01E9'                         GNL_HIT:
+  01E9'   2A 031A'                      LHLD    NLNCNT
+  01EC'   B7                            ORA     A               ; clear carry: known
+  01ED'   C9                            RET
+                                
+                                ;============================================================
+                                ; CURWLN -> HL = window line of the cursor.  RAM-only: nothing is spilled, so the
+                                ; window line equals the absolute file line (CURLN).  Kept as a named entry for
+                                ; VADJ and the page handlers.
+                                ;============================================================
+  01EE'                         CURWLN:
+  01EE'   C3 0075'                      JMP     CURLN
+                                
+                                ;============================================================
+                                ; CURCOL -> HL = column (content bytes on the current line before the cursor).
+                                ;============================================================
+  01F1'                         CURCOL:
+  01F1'   3E 04                         MVI     A,BD_GAPBG
+  01F3'   CD 0000*                      CALL    GBLDHW          ; HL = GAPBG
+  01F6'   EB                            XCHG                    ; DE = GAPBG (remaining)
+  01F7'   3E 00                         MVI     A,BD_BSTAR
+  01F9'   CD 0000*                      CALL    GBLDHW          ; HL = base
+  01FC'   19                            DAD     D               ; HL = base+GAPBG (one past R1 end)
+  01FD'   01 0000                       LXI     B,0             ; BC = column
+  0200'                         CCO_LP:
+  0200'   7A                            MOV     A,D
+  0201'   B3                            ORA     E
+  0202'   CA 0211'                      JZ      CCO_DN          ; consumed all of R1 -> BOB
+  0205'   2B                            DCX     H
+  0206'   1B                            DCX     D
+  0207'   7E                            MOV     A,M
+  0208'   FE 0A                         CPI     LF
+  020A'   CA 0211'                      JZ      CCO_DN
+  020D'   03                            INX     B
+  020E'   C3 0200'                      JMP     CCO_LP
+  0211'                         CCO_DN:
+  0211'   60                            MOV     H,B
+  0212'   69                            MOV     L,C
+  0213'   C9                            RET
+                                
+                                ;============================================================
+                                ; CURDCO -> HL = DISPLAY column of the cursor: like CURCOL but TABs expand to
+                                ; the next multiple of TABWID.  Needs a left-to-right walk (a tab's width
+                                ; depends on the columns before it), so it finds the line start, then advances
+                                ; to the cursor accumulating the visual column.
+                                ;============================================================
+	MACRO-80 3.44	09-Dec-81	PAGE	1-11
+
+
+  0214'                         CURDCO:
+  0214'   3E 04                         MVI     A,BD_GAPBG
+  0216'   CD 0000*                      CALL    GBLDHW          ; HL = GAPBG
+  0219'   EB                            XCHG                    ; DE = GAPBG (R1 byte count, backward budget)
+  021A'   3E 00                         MVI     A,BD_BSTAR
+  021C'   CD 0000*                      CALL    GBLDHW          ; HL = base
+  021F'   19                            DAD     D               ; HL = base+GAPBG = cursor (R1 end, exclusive)
+  0220'   22 030E'                      SHLD    CDCEND          ; remember cursor position
+                                        ; --- backward to the start of the current line ---
+  0223'                         CDC_B:
+  0223'   7A                            MOV     A,D
+  0224'   B3                            ORA     E
+  0225'   CA 0231'                      JZ      CDC_FS          ; consumed all of R1 -> HL is at base = line start
+  0228'   2B                            DCX     H
+  0229'   1B                            DCX     D
+  022A'   7E                            MOV     A,M
+  022B'   FE 0A                         CPI     LF
+  022D'   C2 0223'                      JNZ     CDC_B
+  0230'   23                            INX     H               ; step past the LF -> line start
+  0231'                         CDC_FS:
+                                        ; --- forward from line start (HL) to CDCEND, accumulating col in BC ---
+  0231'   01 0000                       LXI     B,0             ; BC = display column
+  0234'                         CDC_F:
+  0234'   EB                            XCHG                    ; DE = scan ptr
+  0235'   2A 030E'                      LHLD    CDCEND
+  0238'   7D                            MOV     A,L
+  0239'   BB                            CMP     E
+  023A'   C2 0242'                      JNZ     CDC_NE
+  023D'   7C                            MOV     A,H
+  023E'   BA                            CMP     D
+  023F'   CA 0258'                      JZ      CDC_DN          ; scan ptr == cursor -> done
+  0242'                         CDC_NE:
+  0242'   EB                            XCHG                    ; HL = scan ptr back
+  0243'   7E                            MOV     A,M
+  0244'   FE 09                         CPI     TAB
+  0246'   CA 024D'                      JZ      CDC_TAB
+  0249'   03                            INX     B               ; ordinary char: one column
+  024A'   C3 0254'                      JMP     CDC_NX
+  024D'                         CDC_TAB:
+                                        ; advance to the next TABWID stop: emit columns until (col MOD TABWID)==0
+  024D'                         CDC_TS:
+  024D'   03                            INX     B
+  024E'   79                            MOV     A,C
+  024F'   E6 07                         ANI     TABWID-1        ; col MOD TABWID (TABWID is a power of two)
+  0251'   C2 024D'                      JNZ     CDC_TS
+  0254'                         CDC_NX:
+  0254'   23                            INX     H
+  0255'   C3 0234'                      JMP     CDC_F
+  0258'                         CDC_DN:
+                                        ; HL already = CDCEND; return BC as the column
+  0258'   60                            MOV     H,B
+  0259'   69                            MOV     L,C
+  025A'   C9                            RET
+                                
+                                ;============================================================
+                                ; GBPGDN - move the cursor down B lines (B>0).  Stops early at end of file.
+	MACRO-80 3.44	09-Dec-81	PAGE	1-12
+
+
+                                ; Exit: A = number of lines NOT moved (0 = full page achieved).
+                                ;============================================================
+  025B'                         GBGOTOL:
+  025B'   22 031E'                      SHLD    GOLTGT
+                                        ; Preserve TOPLN across GBMVTOP: GBMVTOP zeroes TOPLN/CSROW/CSCOL (it is
+                                        ; the literal go-to-top primitive), but here it is only an internal step
+                                        ; to make the text contiguous.  We restore the caller's TOPLN on exit so
+                                        ; the main loop's VADJ sees the real previous viewport and repaints only
+                                        ; when the jump actually scrolls (CSROW/CSCOL are recomputed by VADJ).
+  025E'   3E 0A                         MVI     A,BD_TOPLN
+  0260'   CD 0000*                      CALL    GBLDHW
+  0263'   22 030C'                      SHLD    GOLTOP
+                                        ; RAM-only: the whole file is resident, so jump straight to the target
+                                        ; line with a single block move + a tight linefeed scan.
+                                        ; move the gap to offset 0; all text is now contiguous in R2
+  0266'   CD 0000*                      CALL    GBMVTOP
+  0269'   3E 00                         MVI     A,BD_BSTAR
+  026B'   CD 0000*                      CALL    GBLDHW
+  026E'   EB                            XCHG                    ; DE = base
+  026F'   3E 06                         MVI     A,BD_GAPEN
+  0271'   CD 0000*                      CALL    GBLDHW
+  0274'   19                            DAD     D               ; HL = base + GAPEN = R2 start
+  0275'   22 0320'                      SHLD    GOLSRC
+  0278'   3E 02                         MVI     A,BD_BSIZE
+  027A'   CD 0000*                      CALL    GBLDHW
+  027D'   19                            DAD     D               ; HL = base + BSIZE = R2 end
+  027E'   22 0322'                      SHLD    GOLEND
+                                        ; GOLLST tracks the start of the current line, so an over-EOF target
+                                        ; (e.g. bare G passes 0FFFFH) clamps to the last line without a slow
+                                        ; walk.  Matches GBMVDN: a trailing LF does NOT make an empty last line.
+  0281'   2A 0320'                      LHLD    GOLSRC
+  0284'   22 0326'                      SHLD    GOLLST
+                                        ; scan: HL = scan ptr, DE = R2 end, BC = lines to skip (= target)
+  0287'   2A 0322'                      LHLD    GOLEND
+  028A'   EB                            XCHG                    ; DE = end
+  028B'   2A 031E'                      LHLD    GOLTGT
+  028E'   44                            MOV     B,H
+  028F'   4D                            MOV     C,L             ; BC = target line (0-based)
+  0290'   2A 0320'                      LHLD    GOLSRC          ; HL = scan ptr
+  0293'                         GOLF_LP:
+  0293'   78                            MOV     A,B
+  0294'   B1                            ORA     C
+  0295'   CA 02BD'                      JZ      GOLF_HIT        ; skipped target LFs -> HL at line start
+  0298'   7C                            MOV     A,H
+  0299'   BA                            CMP     D
+  029A'   C2 02A2'                      JNZ     GOLF_RD
+  029D'   7D                            MOV     A,L
+  029E'   BB                            CMP     E
+  029F'   CA 02BA'                      JZ      GOLF_CLAMP      ; hit EOF before target -> land on last line
+  02A2'                         GOLF_RD:
+  02A2'   7E                            MOV     A,M
+  02A3'   23                            INX     H
+  02A4'   FE 0A                         CPI     LF
+  02A6'   C2 0293'                      JNZ     GOLF_LP
+  02A9'   0B                            DCX     B               ; crossed a line break
+                                        ; advance the line start to HL, unless that LF was the final byte
+	MACRO-80 3.44	09-Dec-81	PAGE	1-13
+
+
+                                        ; (then the current line, ending in this LF, stays the last line)
+  02AA'   7C                            MOV     A,H
+  02AB'   BA                            CMP     D
+  02AC'   C2 02B4'                      JNZ     GOLF_ADV
+  02AF'   7D                            MOV     A,L
+  02B0'   BB                            CMP     E
+  02B1'   CA 0293'                      JZ      GOLF_LP         ; LF was the last byte -> keep GOLLST
+  02B4'                         GOLF_ADV:
+  02B4'   22 0326'                      SHLD    GOLLST
+  02B7'   C3 0293'                      JMP     GOLF_LP
+  02BA'                         GOLF_CLAMP:
+  02BA'   2A 0326'                      LHLD    GOLLST          ; HL = start of the last line
+  02BD'                         GOLF_HIT:
+                                        ; bytes to move the gap forward = (scan ptr) - GOLSRC
+  02BD'   EB                            XCHG                    ; DE = hit ptr
+  02BE'   2A 0320'                      LHLD    GOLSRC
+  02C1'   7B                            MOV     A,E
+  02C2'   95                            SUB     L
+  02C3'   4F                            MOV     C,A
+  02C4'   7A                            MOV     A,D
+  02C5'   9C                            SBB     H
+  02C6'   47                            MOV     B,A             ; BC = D
+  02C7'   60                            MOV     H,B
+  02C8'   69                            MOV     L,C
+  02C9'   22 0324'                      SHLD    GOLREM          ; GOLREM = D (= new GAPBG / CSOFF)
+  02CC'   78                            MOV     A,B
+  02CD'   B1                            ORA     C
+  02CE'   CA 0303'                      JZ      GOL_DONE        ; target is line 0 -> already at top, done
+                                        ; block-copy D bytes  src=GOLSRC (base+GAPEN) -> dst=base (dst<src, safe)
+  02D1'   3E 00                         MVI     A,BD_BSTAR
+  02D3'   CD 0000*                      CALL    GBLDHW          ; HL = base = dst
+  02D6'   EB                            XCHG                    ; DE = dst
+  02D7'   2A 0320'                      LHLD    GOLSRC          ; HL = src
+  02DA'                         GOLF_CP:
+  02DA'   7E                            MOV     A,M
+  02DB'   12                            STAX    D
+  02DC'   23                            INX     H
+  02DD'   13                            INX     D
+  02DE'   0B                            DCX     B
+  02DF'   78                            MOV     A,B
+  02E0'   B1                            ORA     C
+  02E1'   C2 02DA'                      JNZ     GOLF_CP
+                                        ; commit gap: GAPBG = D, CSOFF = D, GAPEN = oldGAPEN + D
+  02E4'   2A 0324'                      LHLD    GOLREM
+  02E7'   3E 04                         MVI     A,BD_GAPBG
+  02E9'   CD 0000*                      CALL    GBSTHW
+  02EC'   2A 0324'                      LHLD    GOLREM
+  02EF'   3E 0E                         MVI     A,BD_CSOFF
+  02F1'   CD 0000*                      CALL    GBSTHW
+  02F4'   3E 06                         MVI     A,BD_GAPEN
+  02F6'   CD 0000*                      CALL    GBLDHW          ; HL = oldGAPEN
+  02F9'   EB                            XCHG
+  02FA'   2A 0324'                      LHLD    GOLREM
+  02FD'   19                            DAD     D               ; HL = oldGAPEN + D
+  02FE'   3E 06                         MVI     A,BD_GAPEN
+  0300'   CD 0000*                      CALL    GBSTHW
+	MACRO-80 3.44	09-Dec-81	PAGE	1-14
+
+
+  0303'                         GOL_DONE:
+  0303'   2A 030C'                      LHLD    GOLTOP          ; restore the caller's TOPLN (GBMVTOP zeroed it)
+  0306'   3E 0A                         MVI     A,BD_TOPLN
+  0308'   CD 0000*                      CALL    GBSTHW
+  030B'   C9                            RET
+                                
+  030C'                                 CSEG
+  030C'   0000                  GOLTOP:  DW     0               ; GBGOTOL: saved TOPLN (preserved across GBMVTOP)
+  030E'   0000                  CDCEND:  DW     0               ; CURDCO: cursor position (forward-scan target)
+  0310'   00                    CLNVAL:  DB     0               ; CURLN cache: 1 = valid (resident files only)
+  0311'   0000                  CLNGBG:  DW     0               ; CURLN cache: cached gapbg
+  0313'   0000                  CLNGEN:  DW     0               ; CURLN cache: cached gapen
+  0315'   0000                  CLNCUR:  DW     0               ; CURLN cache: cached curln value
+  0317'   0000                  CLNTMP:  DW     0               ; CURLN: current gapbg scratch
+  0319'   00                    NLNVAL:  DB     0               ; GBNLNS cache: 1 = NLNCNT valid (cleared by SETMOD)
+  031A'   0000                  NLNCNT:  DW     0               ; GBNLNS cache: total line count
+  031C'   0000                  NAVSAV:  DW     0               ; saved cursor offset for no-move restore
+  031E'   0000                  GOLTGT:  DW     0               ; GBGOTOL target line
+  0320'   0000                  GOLSRC:  DW     0               ; GBGOTOL fast path: R2 start (base+GAPEN)
+  0322'   0000                  GOLEND:  DW     0               ; GBGOTOL fast path: R2 end (base+BSIZE)
+  0324'   0000                  GOLREM:  DW     0               ; GBGOTOL fast path: bytes to move the gap
+  0326'   0000                  GOLLST:  DW     0               ; GBGOTOL fast path: start of current line (clamp)
+                                
+                                        END
+	MACRO-80 3.44	09-Dec-81	PAGE	S
+
+
+Macros:
+
+Symbols:
+0002 	ACT_CURDN       0004 	ACT_CURLT       0003 	ACT_CURRT       
+0001 	ACT_CURUP       000A 	ACT_DEL         000B 	ACT_ESC         
+0009 	ACT_INS         0006 	ACT_LINEN       0005 	ACT_LINST       
+000B 	ACT_MAX         0008 	ACT_PGDN        0007 	ACT_PGUP        
+0005 	BDOS            0002 	BD_BSIZE        0000 	BD_BSTAR        
+000D 	BD_CSCOL        000E 	BD_CSOFF        000C 	BD_CSROW        
+0016 	BD_FNAME        0004 	BD_GAPBG        0006 	BD_GAPEN        
+0014 	BD_MODIF        0010 	BD_MRKBG        0012 	BD_MRKEN        
+0022 	BD_SIZE         0015 	BD_SPARE        000A 	BD_TOPLN        
+0008 	BD_TXEND        0007 	BEL             0001 	BF_CONIN        
+0002 	BF_CONOUT       000B 	BF_CONST        0010 	BF_FCLOSE       
+0013 	BF_FDEL         0016 	BF_FMAKE        000F 	BF_FOPEN        
+0014 	BF_FREAD        0023 	BF_FSIZE        0015 	BF_FWRITE       
+0019 	BF_GETDSK       0009 	BF_PRTSTR       0006 	BF_RAWIO        
+000A 	BF_RDLINE       0021 	BF_READRN       0017 	BF_RENAME       
+001A 	BF_SETDMA       0022 	BF_WRITRN       0008 	BS              
+0211'	CCO_DN          0200'	CCO_LP          030E'	CDCEND          
+0223'	CDC_B           0258'	CDC_DN          0234'	CDC_F           
+0231'	CDC_FS          0242'	CDC_NE          0254'	CDC_NX          
+024D'	CDC_TAB         024D'	CDC_TS          0145'	CLC_LP          
+014F'	CLC_NX          0142'	CLNCNT          0315'	CLNCUR          
+0105'	CLNFULL         0311'	CLNGBG          0313'	CLNGEN          
+00B0'	CLNLEFT         0101'	CLNRET          0317'	CLNTMP          
+00F3'	CLNUPD          0310'	CLNVAL          0124'	CLN_DN          
+0113'	CLN_LP          011F'	CLN_NX          0080 	CMDTAIL         
+001A 	CPMEOF          000D 	CR              01F1I'	CURCOL          
+0214I'	CURDCO          0075I'	CURLN           01EEI'	CURWLN          
+007F 	DEL             005C 	DFTFCB          0017 	EDITROW         
+0000 	EM_CMD          0003 	EM_EX           0001 	EM_INS          
+0002 	EM_RPL          0004 	EM_SRCH         001B 	ESC             
+01F4 	ESCTMO          0028 	EXMAX           0020 	FCB_CR          
+0000 	FCB_DR          000C 	FCB_EX          0001 	FCB_FN          
+0009 	FCB_FT          0021 	FCB_R0          0022 	FCB_R1          
+0023 	FCB_R2          000F 	FCB_RC          000D 	FCB_S1          
+000E 	FCB_S2          0024 	FCB_SIZ         025BI'	GBGOTOL         
+02F7*	GBLDHW          0011*	GBMLNE          0045*	GBMLNS          
+0008I'	GBMVDN          0028'	GBMVDN_E        006A*	GBMVLT          
+0070*	GBMVRT          0267*	GBMVTOP         002EI'	GBMVUP          
+0049'	GBMVUP_E        0154I'	GBNLNS          003A*	GBPKLT          
+001F*	GBPKRT          0309*	GBSTHW          01E9'	GNL_HIT         
+01D7'	GNL_LB          01A6'	GNL_NE          01CA'	GNL_R1L         
+01E4'	GNL_SET         0322'	GOLEND          02B4'	GOLF_ADV        
+02BA'	GOLF_CLAMP      02DA'	GOLF_CP         02BD'	GOLF_HIT        
+0293'	GOLF_LP         02A2'	GOLF_RD         0326'	GOLLST          
+0324'	GOLREM          0320'	GOLSRC          031E'	GOLTGT          
+030C'	GOLTOP          0303'	GOL_DONE        0001 	KT_ACT          
+0002 	KT_CHAR         0000 	KT_NONE         000A 	LF              
+0104 	LNMAX           00FF 	MAXCOLS         0800 	MINGAP          
+2400 	MINMEM          004F'	NAVRST          031C'	NAVSAV          
+031A'	NLNCNT          0319I'	NLNVAL          FFFF 	NO_MARK         
+0066'	NR_HI           006F'	NR_RT           0000 	NUL             
+0080 	RECSIZ          0050 	SCRCOLS         0018 	SCRROWS         
+	MACRO-80 3.44	09-Dec-81	PAGE	S-1
+
+
+0018 	STATROW         0009 	TAB             0008 	TABWID          
+03E8 	UBMAX           0002 	UT_DEL          0001 	UT_INS          
+0000 	UT_NONE         0000 	WBOOT           0000I'	WININIT         
+
+
+
+No Fatal error(s)
+
+

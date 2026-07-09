@@ -89,6 +89,11 @@ def run_build():
         sim.wfile(f"{TARGET}.COM")        # .COM implies binary
         sim.wfile(f"{TARGET}.SYM", "T")   # symbol table is text
 
+        # Also pull each module's M80 listing (.PRN, text) so it can be
+        # mirrored into src/ alongside the sources.
+        for mod in MODULES:
+            sim.wfile(f"{mod}.PRN", "T")
+
     text = "\n".join(console)
     up = text.upper()
 
@@ -116,6 +121,18 @@ def run_build():
         print("=== CP/M output ===")
         print(text)
         sys.exit("BUILD FAILED")
+
+    # Mirror the .COM, .SYM and every module's .PRN listing into src/.
+    shutil.copy(com, os.path.join(SRC, f"{TARGET}.COM"))
+    sym = os.path.join(HERE, f"{TARGET}.SYM")
+    if os.path.exists(sym):
+        shutil.copy(sym, os.path.join(SRC, f"{TARGET}.SYM"))
+    for mod in MODULES:
+        prn = os.path.join(HERE, f"{mod}.PRN")
+        if os.path.exists(prn):
+            shutil.copy(prn, os.path.join(SRC, f"{mod}.PRN"))
+    print(f"  copied {TARGET}.COM, {TARGET}.SYM and .PRN listings -> src/")
+
     print("BUILD OK")
 
 
