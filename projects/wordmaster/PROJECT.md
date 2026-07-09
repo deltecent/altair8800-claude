@@ -68,15 +68,15 @@ that the code/data split and every operand is correct.  The steps:
 
 | File | Purpose |
 |------|---------|
-| `WM.COM` | the original binary being disassembled (ground truth) |
+| `src/WM.COM` | the original binary being disassembled (ground truth — an input, not a build output) |
 | `WM.HLP` | WordMaster help file (shipped data); the authoritative video/command keymap used to verify the command annotations |
-| `disasm.py` | 8080 disassembler/annotator — emits `WMT.ASM` (LF working copy) |
+| `disasm.py` | 8080 disassembler/annotator — reads `src/WM.COM`, emits `WMT.ASM` (LF working copy) |
 | `trace.py` | recursive-descent control-flow trace (code vs data) |
 | `wm_map.py` | annotation map: SEEDS, PTR_TABLES, INLINE_CALLS, LABELS, … |
-| `build.py` | writes canonical `WM.ASM`/`WM.PRN`, reassembles under CP/M, diffs against `WM.COM` |
+| `build.py` | writes canonical `src/WM.ASM`/`src/WM.PRN`, reassembles under CP/M, diffs against `src/WM.COM` |
 | `WMT.ASM` | working disassembly source (LF, gitignored); `disasm.py` output |
-| `WM.ASM` | canonical disassembly (CRLF, committed); `build.py` output — kept in sync with `WM.PRN` |
-| `WM.PRN` | CP/M `ASM` listing of `WM.ASM` (committed); `build.py` `W`'s it back from the disk |
+| `src/WM.ASM` | canonical disassembly (CRLF, committed); `build.py` output — kept in sync with `src/WM.PRN` |
+| `src/WM.PRN` | CP/M `ASM` listing of `src/WM.ASM` (committed); `build.py` `W`'s it back from the disk and mirrors it into `src/` |
 | `WM.md` | design notes: virtual-buffer, buffer manipulation, disk I/O, rendering |
 | `WM.pdf` | rendered PDF of `WM.md` (regenerated on each change) |
 | `overlays/` | MicroPro per-terminal screen-driver sources (`*.ASM`, `ORG 180H`) + `ReadMe.txt` |
@@ -105,13 +105,14 @@ produced the original `WM.COM` is what reproduces it.
   the 8 MB serial-drive CP/M image), `boot dsk0`.  Its `A0>` prompt is what the
   driver waits on.
 - **File transfer.**  `simdrive` uses CP/M's **R** (host→guest) and **W**
-  (guest→host) utilities to move files across the boundary: `R WM.ASM` reads the
-  host source onto the disk; `W WM.PRN T` / `W WMT.COM` copy the listing and the
-  built binary back out.  Host source is CRLF-normalized on the way in (CP/M
-  `ASM` loops forever on LF-only files).
+  (guest→host) utilities to move files across the boundary: `R src/WM.ASM` reads
+  the host source onto the disk (R strips the directory, so it lands as `WM.ASM`);
+  `W WM.PRN T` / `W WMT.COM` copy the listing and the built binary back out.  Host
+  source is CRLF-normalized on the way in (CP/M `ASM` loops forever on LF-only
+  files).
 - **What runs in the sim vs. on the host.**  `trace.py`, `wm_map.py`, and
   `disasm.py` are pure host Python and never touch the simulator — they only
-  read `WM.COM`'s bytes and emit text.  The simulator is used *only* by
+  read `src/WM.COM`'s bytes and emit text.  The simulator is used *only* by
   `build.py`, and *only* to assemble (`ASM WM` / `LOAD WM`) and verify.
 
 See `../../SIMULATOR.md` for the full driver API, file-transfer rules, and the
@@ -121,16 +122,21 @@ console-debugging commands (`^E` / breakpoints / `S` / `N` / `REG` / `M`).
 
 ```text
 ../../simdrive/run disasm.py     # regenerate WMT.ASM (LF working copy) from trace + map
-../../simdrive/run build.py      # write CRLF WM.ASM + WM.PRN, reassemble, verify byte-exact
+../../simdrive/run build.py      # write CRLF src/WM.ASM + src/WM.PRN, reassemble, verify byte-exact
 ```
 
 `disasm.py` writes `WMT.ASM` (LF, gitignored).  `build.py` reads it, writes the
-canonical CRLF `WM.ASM` to the host, `R`'s it onto the disk, assembles `ASM WM`
-+ `LOAD WM`, and `W`'s the listing back as `WM.PRN`.  The built binary is
-renamed to `WMT.COM` on the disk before being `W`'d back (so the ground-truth
-host `WM.COM` is never touched) and diffed; success prints `BYTE-EXACT MATCH ✓`.
-`WM.ASM` and `WM.PRN` are produced in the same run from the same source, so they
-are always committed together and in sync.
+canonical CRLF `src/WM.ASM` to the host, `R`'s it onto the disk, assembles
+`ASM WM` + `LOAD WM`, and `W`'s the listing back as `WM.PRN`, which it moves into
+`src/`.  The built binary is renamed to `WMT.COM` on the disk before being `W`'d
+back (so the ground-truth `src/WM.COM` is never touched) and diffed; success
+prints `BYTE-EXACT MATCH ✓`.  `src/WM.ASM` and `src/WM.PRN` are produced in the
+same run from the same source, so they are always committed together and in sync.
+
+Build artifacts are tracked in `src/` here as in the other projects, with one
+exception worth stating: `src/WM.COM` is the *input* to the disassembly, not an
+output, and this project has no `.SYM` at all — CP/M `ASM` emits no symbol table
+(only M80/L80 projects such as `notepad` and `viedit` produce one).
 
 ## Readability
 

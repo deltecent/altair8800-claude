@@ -2,6 +2,13 @@
 /WMT.ASM
 /WMT.COM
 
+# Build outputs land in this directory when W'd back off the CP/M disk; the
+# tracked copies live in src/.  Root-anchored (leading /) so src/ is unaffected.
+# Note src/WM.COM is ground-truth input, not an output -- it is committed.
+/*.PRN
+/*.COM
+/*.HEX
+
 # Local Claude settings
 /.claude/settings.local.json
 

@@ -22,7 +22,13 @@ Run any driver script with the bundled interpreter:
 - `altair8800.ini` — boot config (controller + `boot`). Edit to change disk/controller.
 - `CPM22-8MB-56K-SIM.DSK` — the CP/M disk image this project boots.
 - `PROJECT.md` — the project's goal, source files, and build steps.
-- your `.ASM` / `.MAC` source, plus driver/test `.py` scripts.
+- `src/` — the source and build artifacts: `WM.ASM` (canonical disassembly),
+  `WM.PRN` (its `ASM` listing), and `WM.COM` (the original binary — an *input*
+  here, not an output). All three are tracked and kept in sync by `build.py`.
+- driver/test `.py` scripts (`disasm.py`, `build.py`, `trace.py`, `wm_map.py`).
+
+This project has no `.SYM`: CP/M `ASM` emits no symbol table, unlike the
+M80/L80 projects (`notepad`, `viedit`).
 
 ## The loop
 

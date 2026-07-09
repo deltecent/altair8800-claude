@@ -12,13 +12,14 @@ Usage:
     ../../simdrive/run disasm.py            # writes WMT.ASM (LF working copy)
 
 WMT.ASM is the working source (LF line endings, gitignored).  build.py reads it,
-writes the canonical CRLF WM.ASM to the host, and verifies it assembles
-byte-exact; WM.ASM is the committed file and is always kept in sync with WM.PRN.
+writes the canonical CRLF src/WM.ASM to the host, and verifies it assembles
+byte-exact; src/WM.ASM is the committed file and is always kept in sync with
+src/WM.PRN.
 """
 import os
 import re
 
-IMAGE = "WM.COM"
+IMAGE = "src/WM.COM"
 ORG = 0x0100
 OUT = "WMT.ASM"
 
