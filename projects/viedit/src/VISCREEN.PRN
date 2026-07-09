@@ -1,0 +1,2251 @@
+	MACRO-80 3.44	09-Dec-81	PAGE	1
+
+
+                                ;============================================================
+                                ; FILE:    VISCREEN.MAC
+                                ; PROJECT: VIEDIT (viedit/) -- vi-style CP/M editor
+                                ; MODULE:  VT100 output, screen redraw, horizontal scroll
+                                ;------------------------------------------------------------
+                                ; Ported from ../viedit/VESCREEN.MAC onto the viedit VIBUF descriptor.
+                                ; Differences from the reference:
+                                ;   * INCLUDE VI.INC (not VE.INC).
+                                ;   * This module OWNS the screen-engine state and geometry (DIRTY,
+                                ;     DRTLINE, HSCROL, NROWS/NCOLS/NEDIT/NSTAT + derived) and the BIOS
+                                ;     output primitive BCONOUT, exporting them PUBLIC.  VI.MAC (Phase 4)
+                                ;     sets the geometry at startup; until then the defaults below stand.
+                                ;   * OUTBOTLN is deferred: it needs line-movement primitives (GBMVDN/
+                                ;     GBMVUP) that the boundary layer has not exposed yet.  It is wired in
+                                ;     with the dd/ESC[M command path in Phase 4.
+                                ;
+                                ; Screen layout (defaults; runtime-configurable via the geometry vars):
+                                ;   Rows 1..EDITROW  edit area  (CSROW 0..EDITROW-1, terminal row CSROW+1)
+                                ;   Row  STATROW     status / ex / search / startup banner
+                                ;
+                                ; VT100 cursor addressing: ESC [ row ; col H  (1-based)
+                                ; Erase to end of line:    ESC [ K
+                                ;
+                                ; Horizontal scroll:
+                                ;   HSCROL = byte offset of first visible column (0 = no scroll).
+                                ;   AUTOSCR adjusts HSCROL so cursor column (CSCOL) is visible.
+                                ;   SCRDRAW and SCREDCL skip the first HSCROL bytes of each line.
+                                ;   Tab expansion is NOT performed; raw bytes are shown.
+                                ;
+                                ; Virtual reader (VRD_INIT / VRD_NEXT):
+                                ;   Reads R1+R2 as a contiguous byte stream WITHOUT moving the gap
+                                ;   cursor.  SCRDRAW renders text through it, so a redraw touches only
+                                ;   resident RAM -- it never triggers disk I/O (DESIGN 6.4 / 11.B).
+                                ;------------------------------------------------------------
+                                ; EXPORTS: SCRDRAW SCREDCL SCRLNE AUTOSCR CURPOS SHOWMOD
+                                ;          STATMSG STATCLR OUTSTR OUTCHR GOTOXY OUTN16 PRFNAM
+                                ;          OUTICH OUTINSLN OUTDELLN STSTART BCONOUT
+                                ;          DIRTY DRTLINE HSCROL NROWS NCOLS NEDIT NSTAT
+                                ;          NEDITM NEDITP NCOLSM NCOLSP RDONLY
+                                ;============================================================
+                         C              INCLUDE VI.INC
+                         C      ;============================================================
+                         C      ; FILE:    VI.INC
+                         C      ; PROJECT: VIEDIT -- vi-style CP/M editor (clean-foundation rebuild; built
+                         C      ;          in the viedit/ directory, produces VIEDIT.COM)
+                         C      ; CPU:     Intel 8080 (strict -- no Z80 extensions)
+                         C      ; ASSEMBLER: Microsoft M80
+                         C      ;------------------------------------------------------------
+                         C      ; Shared equates for all VIEDIT modules. INCLUDE first in every .MAC.
+                         C      ; See DESIGN.md for the architecture.
+                         C      ;
+                         C      ; MODULES (link order):
+                         C      ;   VI.MAC       entry, TPA sizing, main loop, terminal autodetect, globals
+                         C      ;   VISCREEN.MAC VT100 output, screen redraw
+                         C      ;   VIKEY.MAC    key decoder
+                         C      ;   VIBUF.MAC    gap buffer text engine (verbatim CRLF storage)
+	MACRO-80 3.44	09-Dec-81	PAGE	1-1
+
+
+                         C      ;   VIWIN.MAC    in-RAM line-navigation primitives
+                         C      ;   VIFILEIO.MAC load (block copy), save (stream + ^Z pad)
+                         C      ;   VICMD.MAC    command dispatch + motions
+                         C      ;   VICMDOPS.MAC operators d/c/y, insert/replace handlers
+                         C      ;   VICMDEXC.MAC ex command line (:), :r/:w/:e/:stat
+                         C      ;   VICMDSCH.MAC find-char (f F t T), /?nN, *#, fast search, %
+                         C      ;   VICMDUND.MAC undo (u), repeat (.), shift (>> <<), marks
+                         C      ;   VICMDSUB.MAC ex substitute (:s)
+                         C      ;   VICMDDAT.MAC shared data: vars, messages, CMDTAB/ACTTAB, BLDTS
+                         C      ;   VIEND.MAC    BMDEND marker (linked last)
+                         C      ; VICMD was split by feature so each source file stays editable on the CP/M box
+                         C      ; (<= ~44 KB) and the single L80 command fits CP/M's ~127-char console line.
+                         C      ;============================================================
+                         C      
+                         C      ;------------------------------------------------------------
+                         C      ; CP/M SYSTEM ADDRESSES
+                         C      ;------------------------------------------------------------
+  0005                   C      BDOS    EQU     0005H           ; BDOS entry point
+  0000                   C      WBOOT   EQU     0000H           ; warm boot / exit to CP/M
+  005C                   C      DFTFCB  EQU     005CH           ; default FCB (command argument 1)
+  0080                   C      CMDTAIL EQU     0080H           ; command tail / default DMA
+                         C      
+                         C      ;------------------------------------------------------------
+                         C      ; BDOS FUNCTION NUMBERS
+                         C      ;------------------------------------------------------------
+  0001                   C      BF_CONIN  EQU   1               ; console input (blocking)
+  0002                   C      BF_CONOUT EQU   2               ; console output: E = char
+  0006                   C      BF_RAWIO  EQU   6               ; direct console I/O
+  0009                   C      BF_PRTSTR EQU   9               ; print $-terminated string: DE = addr
+  000A                   C      BF_RDLINE EQU   10              ; buffered console line input
+  000B                   C      BF_CONST  EQU   11              ; console status
+  000F                   C      BF_FOPEN  EQU   15              ; open file: DE=FCB -> A=FFH if not found
+  0010                   C      BF_FCLOSE EQU   16              ; close file: DE=FCB
+  0013                   C      BF_FDEL   EQU   19              ; delete file: DE=FCB
+  0014                   C      BF_FREAD  EQU   20              ; sequential read: DE=FCB -> A=0 ok
+  0015                   C      BF_FWRITE EQU   21              ; sequential write: DE=FCB -> A=0 ok
+  0016                   C      BF_FMAKE  EQU   22              ; create file: DE=FCB -> A=FFH if dir full
+  0017                   C      BF_RENAME EQU   23              ; rename: DE=FCB pair [old 0..15][new 16..31]
+  0019                   C      BF_GETDSK EQU   25              ; get current disk -> A (0=A, 1=B, ...)
+  001A                   C      BF_SETDMA EQU   26              ; set DMA address: DE=addr
+  0021                   C      BF_READRN EQU   33              ; random read:  DE=FCB (r0/r1/r2 = record)
+  0022                   C      BF_WRITRN EQU   34              ; random write: DE=FCB
+  0023                   C      BF_FSIZE  EQU   35              ; compute file size -> FCB r0/r1/r2 = #records
+                         C      
+                         C      ;------------------------------------------------------------
+                         C      ; ASCII AND CP/M CONTROL CODES
+                         C      ;------------------------------------------------------------
+  0000                   C      NUL     EQU     00H             ; null (OUTSTR terminator)
+  0007                   C      BEL     EQU     07H             ; bell
+  0008                   C      BS      EQU     08H             ; backspace (Ctrl-H)
+  0009                   C      TAB     EQU     09H             ; horizontal tab
+  000A                   C      LF      EQU     0AH             ; line feed  -- the line TERMINATOR
+  000D                   C      CR      EQU     0DH             ; carriage return -- decoration before LF
+  001B                   C      ESC     EQU     1BH             ; escape
+  007F                   C      DEL     EQU     7FH             ; rubout / delete
+  001A                   C      CPMEOF  EQU     1AH             ; CP/M end-of-file marker (Ctrl-Z)
+	MACRO-80 3.44	09-Dec-81	PAGE	1-2
+
+
+                         C      
+                         C      ;------------------------------------------------------------
+                         C      ; STORAGE MODEL -- VERBATIM (see DESIGN.md D1)
+                         C      ;
+                         C      ; The buffer stores file bytes EXACTLY as on disk: CR, LF, ^Z, all of it.
+                         C      ; No transform on load or save (block I/O).
+                         C      ;
+                         C      ; THE LINE-ENDING INVARIANT (the single rule that makes verbatim safe):
+                         C      ;   * LF terminates a line.
+                         C      ;   * A CR immediately before that LF is part of the line break: never
+                         C      ;     displayed; the cursor crosses the whole CR,LF (or a bare LF) as ONE
+                         C      ;     unit and is NEVER left resting between the CR and the LF.
+                         C      ;   * Any CR not immediately before an LF is an ordinary content byte.
+                         C      ;   * ^Z marks logical end-of-text.
+                         C      ; Enforced by GBMVRT/GBMVLT (cross CRLF atomically); every other primitive
+                         C      ; relies on the cursor never being mid-pair.
+                         C      ;------------------------------------------------------------
+                         C      
+                         C      ;------------------------------------------------------------
+                         C      ; SCREEN LAYOUT (VT100 / ANSI) -- defaults; runtime-configurable later
+                         C      ;------------------------------------------------------------
+  0018                   C      SCRROWS EQU     24              ; terminal rows
+  0050                   C      SCRCOLS EQU     80              ; terminal columns
+  0017                   C      EDITROW EQU     23              ; edit-area rows (1..EDITROW)
+  0018                   C      STATROW EQU     24              ; status / ex / ^G row
+  00FF                   C      MAXCOLS EQU     255             ; max content bytes per displayed line
+                         C                                      ; (255 = the 1-byte cursor-column ceiling;
+                         C                                      ;  longer lines warned at load -- D7)
+  0008                   C      TABWID  EQU     8               ; tab stop interval
+  0104                   C      LNMAX   EQU     260             ; INRDLN line-buffer cap (MAXCOLS + CRLF + slack)
+                         C      
+                         C      ;------------------------------------------------------------
+                         C      ; BUFFER DESCRIPTOR FIELD OFFSETS (BD_xxx)
+                         C      ;
+                         C      ; One descriptor for the active buffer. CURBDP -> active descriptor.
+                         C      ; BDFLD: A = BD_xxx offset -> HL = field address.
+                         C      ;
+                         C      ;   R1:  base .. base+GAPBG-1        (text before cursor)
+                         C      ;   Gap: base+GAPBG .. base+GAPEN-1
+                         C      ;   R2:  base+GAPEN .. base+BSIZE-1  (text at/after cursor)
+                         C      ;   Char under cursor = R2[0] = byte at base+GAPEN.
+                         C      ;   BD_CSOFF == BD_GAPBG always.
+                         C      ;------------------------------------------------------------
+  0000                   C      BD_BSTAR EQU    0               ; (2) buffer base address
+  0002                   C      BD_BSIZE EQU    2               ; (2) buffer capacity in bytes
+  0004                   C      BD_GAPBG EQU    4               ; (2) gap start offset (= CSOFF)
+  0006                   C      BD_GAPEN EQU    6               ; (2) gap end offset (R2 head)
+  0008                   C      BD_TXEND EQU    8               ; (2) logical text length (R1+R2)
+  000A                   C      BD_TOPLN EQU    10              ; (2) top-of-screen line (window-relative, 0-based)
+  000C                   C      BD_CSROW EQU    12              ; (1) cursor screen row 0-based
+  000D                   C      BD_CSCOL EQU    13              ; (1) cursor byte column 0-based
+  000E                   C      BD_CSOFF EQU    14              ; (2) cursor byte offset (= BD_GAPBG)
+  0010                   C      BD_MRKBG EQU    16              ; (2) visual mark start (NO_MARK = unset)
+  0012                   C      BD_MRKEN EQU    18              ; (2) visual mark end   (NO_MARK = unset)
+  0014                   C      BD_MODIF EQU    20              ; (1) 1 = unsaved changes
+  0015                   C      BD_SPARE EQU    21              ; (1) reserved
+	MACRO-80 3.44	09-Dec-81	PAGE	1-3
+
+
+  0016                   C      BD_FNAME EQU    22              ; (12) drive(1) + name(8) + ext(3)
+  0022                   C      BD_SIZE  EQU    34              ; bytes per descriptor
+                         C      
+                         C      ;------------------------------------------------------------
+                         C      ; MEMORY / GAP CONSTANTS
+                         C      ;------------------------------------------------------------
+  2400                   C      MINMEM  EQU     9*1024          ; minimum gap buffer to run
+  0800                   C      MINGAP  EQU     0800H           ; gap kept free for editing headroom
+  FFFF                   C      NO_MARK EQU     0FFFFH          ; BD_MRKBG/BD_MRKEN sentinel
+                         C      
+                         C      ;------------------------------------------------------------
+                         C      ; FCB FIELD OFFSETS
+                         C      ;------------------------------------------------------------
+  0000                   C      FCB_DR  EQU     0               ; drive byte (0 = current)
+  0001                   C      FCB_FN  EQU     1               ; filename, 8 bytes
+  0009                   C      FCB_FT  EQU     9               ; extension, 3 bytes
+  000C                   C      FCB_EX  EQU     12              ; extent number
+  000D                   C      FCB_S1  EQU     13              ; bytes in last record
+  000E                   C      FCB_S2  EQU     14              ; extent high
+  000F                   C      FCB_RC  EQU     15              ; record count
+  0020                   C      FCB_CR  EQU     32              ; current record
+  0021                   C      FCB_R0  EQU     33              ; random record lo
+  0022                   C      FCB_R1  EQU     34              ; random record mid
+  0023                   C      FCB_R2  EQU     35              ; random record hi
+  0024                   C      FCB_SIZ EQU     36              ; total FCB size
+                         C      
+  0080                   C      RECSIZ  EQU     128             ; CP/M DMA record size
+                         C      
+                         C      ;------------------------------------------------------------
+                         C      ; EDITOR MODE CONSTANTS (EDMODE) -- used from Phase 4 on
+                         C      ;------------------------------------------------------------
+  0000                   C      EM_CMD  EQU     0               ; command mode (default)
+  0001                   C      EM_INS  EQU     1               ; insert mode
+  0002                   C      EM_RPL  EQU     2               ; replace mode
+  0003                   C      EM_EX   EQU     3               ; ex command line
+  0004                   C      EM_SRCH EQU     4               ; search entry
+                         C      
+  0028                   C      EXMAX   EQU     40              ; max chars on the ':' ex command line (EXBUF cap).
+                         C                                      ; Shared: EXBUF (VICMDDAT) is DS EXMAX+1, the ex
+                         C                                      ; reader (VICMDEXC) caps input at EXMAX.
+                         C      
+                         C      ;------------------------------------------------------------
+                         C      ; KEY DECODER -- GETKEY return types (B register) and action codes
+                         C      ; (C register when B = KT_ACT).  See VIKEY.MAC.
+                         C      ;------------------------------------------------------------
+  0000                   C      KT_NONE EQU     0               ; no key (unrecognised ESC sequence, discarded)
+  0001                   C      KT_ACT  EQU     1               ; C = ACT_xxx action code
+  0002                   C      KT_CHAR EQU     2               ; C = ASCII character (printable or control)
+                         C      
+  0001                   C      ACT_CURUP EQU   1               ; cursor up    (ESC[A / ESC OA)
+  0002                   C      ACT_CURDN EQU   2               ; cursor down  (ESC[B / ESC OB)
+  0003                   C      ACT_CURRT EQU   3               ; cursor right (ESC[C / ESC OC)
+  0004                   C      ACT_CURLT EQU   4               ; cursor left  (ESC[D / ESC OD)
+  0005                   C      ACT_LINST EQU   5               ; Home / line start (ESC[H / ESC[1~)
+  0006                   C      ACT_LINEN EQU   6               ; End  / line end   (ESC[F / ESC[4~)
+  0007                   C      ACT_PGUP  EQU   7               ; page up   (ESC[5~)
+	MACRO-80 3.44	09-Dec-81	PAGE	1-4
+
+
+  0008                   C      ACT_PGDN  EQU   8               ; page down (ESC[6~)
+  0009                   C      ACT_INS   EQU   9               ; Insert key (ESC[2~)
+  000A                   C      ACT_DEL   EQU   10              ; Delete key (ESC[3~)
+  000B                   C      ACT_ESC   EQU   11              ; lone ESC (after timeout)
+  000B                   C      ACT_MAX   EQU   11              ; highest defined action code
+                         C      
+  01F4                   C      ESCTMO  EQU     500             ; polls before a lone ESC is confirmed
+                         C      
+                         C      ;------------------------------------------------------------
+                         C      ; UNDO record type codes (UNDOTYP) + capacity.  Shared so the undo engine
+                         C      ; and its callers in other modules agree on the constants.  See VICMDUND.
+                         C      ;------------------------------------------------------------
+  0000                   C      UT_NONE EQU     0               ; no recorded change (undo is a no-op)
+  0001                   C      UT_INS  EQU     1               ; text was inserted -> undo deletes it
+  0002                   C      UT_DEL  EQU     2               ; text was deleted  -> undo reinserts it
+  03E8                   C      UBMAX   EQU     1000            ; max bytes recordable in UNDOBUF (< its DS size)
+                                
+                                        EXTRN   CURBDP          ; active descriptor ptr (VI.MAC / stub)
+                                        EXTRN   BDFLD           ; VIBUF -- field-address helper
+                                        EXTRN   GBGETLN         ; VIBUF -- copy current line text
+                                        EXTRN   GBLDHW          ; VIBUF -- load a 16-bit descriptor field
+                                
+                                        PUBLIC  SCRDRAW, SCREDCL, AUTOSCR, CURPOS, SHOWMOD
+                                        PUBLIC  STATMSG, STATCLR, OUTSTR, OUTCHR, GOTOXY, OUTN16, PRFNAM
+                                        PUBLIC  OUTICH, OUTINSLN, OUTDELLN, STSTART
+                                        PUBLIC  SCRLUPN, SCRLDNN, OUTBOTLN, OUTDLBL
+                                        PUBLIC  SCREDAT               ; multi-line put (O-style draw at a row)
+                                        PUBLIC  SCRLNE, FASTOP, FASTCH, FASTN
+                                        PUBLIC  HELPSC
+                                        PUBLIC  BCONOUT, BCONIN, BCONST
+                                        PUBLIC  DIRTY, DRTLINE, HSCROL
+                                        PUBLIC  NROWS, NCOLS, NEDIT, NSTAT
+                                        PUBLIC  NEDITM, NEDITP, NCOLSM, NCOLSP, RDONLY
+                                        PUBLIC  REPACT, CHGD, RECRST, REPCOMMIT, REPGO, REPMORE
+                                
+  0000'                                 CSEG
+                                
+                                ;------------------------------------------------------------
+                                ; BCONOUT - the console output primitive: tail-call BIOS CONOUT.
+                                ; The warm-boot vector at 0001H = BIOS jump-table WBOOT entry (base+3);
+                                ; CONOUT = WBOOT+9.  BIOS has no register contract, so callers that need
+                                ; registers preserved save them (OUTCHR's callers do).
+                                ; Entry: C = character.  Exit: all regs clobbered.
+                                ;------------------------------------------------------------
+  0000'                         BCONOUT:
+  0000'   2A 0001                       LHLD    1
+  0003'   11 0009                       LXI     D,9
+  0006'   19                            DAD     D
+  0007'   E9                            PCHL
+                                
+                                ;------------------------------------------------------------
+                                ; BCONIN - blocking console input.  The single input chokepoint, so it also
+                                ; drives the `.` repeat machinery:
+                                ;   * when REPACT (replaying): return the next byte from RPLYBUF until drained,
+                                ;     then fall through to real input;
+                                ;   * otherwise read BIOS CONIN and (unless replaying) append the byte to RECBUF
+	MACRO-80 3.44	09-Dec-81	PAGE	1-5
+
+
+                                ;     so the current command's keystrokes can be committed for `.`.
+                                ; Exit: A = char (BIOS conIn parity-masks to 7-bit).
+                                ;------------------------------------------------------------
+  0008'                         BCONIN:
+  0008'   3A 0BC5'                      LDA     REPACT
+  000B'   B7                            ORA     A
+  000C'   CA 002B'                      JZ      BCI_REAL
+                                        ; replaying: next RPLYBUF byte if any
+  000F'   2A 0BCA'                      LHLD    RPLYLEN
+  0012'   EB                            XCHG                    ; DE = len
+  0013'   2A 0BCC'                      LHLD    RPLYPOS         ; HL = pos
+  0016'   7D                            MOV     A,L
+  0017'   93                            SUB     E
+  0018'   7C                            MOV     A,H
+  0019'   9A                            SBB     D
+  001A'   D2 002B'                      JNC     BCI_REAL        ; pos >= len: drained -> real input
+  001D'   11 0C4E'                      LXI     D,RPLYBUF
+  0020'   19                            DAD     D               ; HL = RPLYBUF + pos
+  0021'   4E                            MOV     C,M
+  0022'   2A 0BCC'                      LHLD    RPLYPOS
+  0025'   23                            INX     H
+  0026'   22 0BCC'                      SHLD    RPLYPOS
+  0029'   79                            MOV     A,C
+  002A'   C9                            RET
+  002B'                         BCI_REAL:
+  002B'   2A 0001                       LHLD    1
+  002E'   11 0006                       LXI     D,6
+  0031'   19                            DAD     D
+  0032'   CD 0062'                      CALL    BCI_GO          ; A = char from BIOS CONIN
+  0035'   32 0BC7'                      STA     RECCH
+  0038'   3A 0BC5'                      LDA     REPACT
+  003B'   B7                            ORA     A
+  003C'   C2 005E'                      JNZ     BCI_DONE        ; don't record replayed input
+  003F'   2A 0BC8'                      LHLD    RECPOS          ; append to RECBUF if room (< RECMAX)
+  0042'   7C                            MOV     A,H
+  0043'   B7                            ORA     A
+  0044'   C2 005E'                      JNZ     BCI_DONE
+  0047'   3A 0BC8'                      LDA     RECPOS
+  004A'   FE 80                         CPI     RECMAX
+  004C'   D2 005E'                      JNC     BCI_DONE
+  004F'   11 0BCE'                      LXI     D,RECBUF
+  0052'   19                            DAD     D
+  0053'   3A 0BC7'                      LDA     RECCH
+  0056'   77                            MOV     M,A
+  0057'   2A 0BC8'                      LHLD    RECPOS
+  005A'   23                            INX     H
+  005B'   22 0BC8'                      SHLD    RECPOS
+  005E'                         BCI_DONE:
+  005E'   3A 0BC7'                      LDA     RECCH
+  0061'   C9                            RET
+  0062'   E9                    BCI_GO: PCHL                    ; HL = CONIN entry; RETs here with A = char
+                                
+                                ;------------------------------------------------------------
+                                ; Repeat (`.`) control API (state owned here since BCONIN is the chokepoint).
+                                ;------------------------------------------------------------
+  0063'                         RECRST:                         ; start recording a fresh command
+	MACRO-80 3.44	09-Dec-81	PAGE	1-6
+
+
+  0063'   21 0000                       LXI     H,0
+  0066'   22 0BC8'                      SHLD    RECPOS
+  0069'   C9                            RET
+  006A'                         REPCOMMIT:                      ; commit the recorded keys as the last change
+  006A'   2A 0BC8'                      LHLD    RECPOS
+  006D'   22 0BCA'                      SHLD    RPLYLEN
+  0070'   45                            MOV     B,L             ; RECPOS < RECMAX (128), fits a byte
+  0071'   78                            MOV     A,B
+  0072'   B7                            ORA     A
+  0073'   C8                            RZ
+  0074'   21 0BCE'                      LXI     H,RECBUF
+  0077'   11 0C4E'                      LXI     D,RPLYBUF
+  007A'   7E                    RPC_LP: MOV     A,M
+  007B'   12                            STAX    D
+  007C'   23                            INX     H
+  007D'   13                            INX     D
+  007E'   05                            DCR     B
+  007F'   C2 007A'                      JNZ     RPC_LP
+  0082'   C9                            RET
+  0083'                         REPGO:                          ; begin replaying the last change
+  0083'   21 0000                       LXI     H,0
+  0086'   22 0BCC'                      SHLD    RPLYPOS
+  0089'   3E 01                         MVI     A,1
+  008B'   32 0BC5'                      STA     REPACT
+  008E'   C9                            RET
+  008F'                         REPMORE:                        ; A=1 if replay has more bytes; else A=0 + stop
+  008F'   2A 0BCA'                      LHLD    RPLYLEN
+  0092'   EB                            XCHG
+  0093'   2A 0BCC'                      LHLD    RPLYPOS
+  0096'   7D                            MOV     A,L
+  0097'   93                            SUB     E
+  0098'   7C                            MOV     A,H
+  0099'   9A                            SBB     D
+  009A'   DA 00A3'                      JC      RPM_YES         ; pos < len
+  009D'   AF                            XRA     A
+  009E'   32 0BC5'                      STA     REPACT          ; drained: leave replay mode
+  00A1'   AF                            XRA     A
+  00A2'   C9                            RET
+  00A3'                         RPM_YES:
+  00A3'   3E 01                         MVI     A,1
+  00A5'   C9                            RET
+                                
+                                ;------------------------------------------------------------
+                                ; BCONST - console status: tail-call BIOS CONST (= WBOOT+3).
+                                ; Exit: A = FFH if a char is ready, A = 00H if not.  All regs clobbered.
+                                ;------------------------------------------------------------
+  00A6'                         BCONST:
+  00A6'   2A 0001                       LHLD    1
+  00A9'   11 0003                       LXI     D,3
+  00AC'   19                            DAD     D
+  00AD'   E9                            PCHL
+                                
+                                ;------------------------------------------------------------
+                                ; OUTCHR - write one character to the console.  Entry: A = char.
+                                ;------------------------------------------------------------
+  00AE'                         OUTCHR:
+	MACRO-80 3.44	09-Dec-81	PAGE	1-7
+
+
+  00AE'   4F                            MOV     C,A
+  00AF'   C3 0000'                      JMP     BCONOUT
+                                
+                                ;------------------------------------------------------------
+                                ; OUTSTR - write NUL-terminated string.  Entry: DE = address.
+                                ;------------------------------------------------------------
+  00B2'                         OUTSTR:
+  00B2'   1A                            LDAX    D
+  00B3'   B7                            ORA     A
+  00B4'   C8                            RZ
+  00B5'   D5                            PUSH    D
+  00B6'   CD 00AE'                      CALL    OUTCHR
+  00B9'   D1                            POP     D
+  00BA'   13                            INX     D
+  00BB'   C3 00B2'                      JMP     OUTSTR
+                                
+                                ;------------------------------------------------------------
+                                ; OUTNUM8 - output 1-2 decimal digits, no leading zero.  A = value 0..99.
+                                ;------------------------------------------------------------
+  00BE'                         OUTNUM8:
+  00BE'   06 2F                         MVI     B,'0'-1
+  00C0'                         ON8LP:
+  00C0'   04                            INR     B
+  00C1'   D6 0A                         SUI     10
+  00C3'   D2 00C0'                      JNC     ON8LP
+  00C6'   C6 0A                         ADI     10
+  00C8'   F5                            PUSH    PSW
+  00C9'   78                            MOV     A,B
+  00CA'   FE 30                         CPI     '0'
+  00CC'   CA 00D2'                      JZ      ON8SK
+  00CF'   CD 00AE'                      CALL    OUTCHR
+  00D2'                         ON8SK:
+  00D2'   F1                            POP     PSW
+  00D3'   C6 30                         ADI     '0'
+  00D5'   CD 00AE'                      CALL    OUTCHR
+  00D8'   C9                            RET
+                                
+                                ;------------------------------------------------------------
+                                ; GOTOXY - position cursor (VT100 ESC [ row ; col H).
+                                ; Entry: D = row (1-based); E = col (1-based).
+                                ;------------------------------------------------------------
+  00D9'                         GOTOXY:
+  00D9'   D5                            PUSH    D
+  00DA'   11 0858'                      LXI     D,CSIPFX        ; "ESC["
+  00DD'   CD 00B2'                      CALL    OUTSTR
+  00E0'   D1                            POP     D
+  00E1'   D5                            PUSH    D
+  00E2'   26 00                         MVI     H,0
+  00E4'   6A                            MOV     L,D             ; HL = row
+  00E5'   CD 04F3'                      CALL    OUTN16
+  00E8'   3E 3B                         MVI     A,';'
+  00EA'   CD 00AE'                      CALL    OUTCHR
+  00ED'   D1                            POP     D
+  00EE'   26 00                         MVI     H,0
+  00F0'   6B                            MOV     L,E             ; HL = col
+  00F1'   CD 04F3'                      CALL    OUTN16
+	MACRO-80 3.44	09-Dec-81	PAGE	1-8
+
+
+  00F4'   3E 48                         MVI     A,'H'
+  00F6'   CD 00AE'                      CALL    OUTCHR
+  00F9'   C9                            RET
+                                
+                                ;------------------------------------------------------------
+                                ; STATCLR - clear status row (col 1, erase to EOL).  Resets STMSGF.
+                                ;------------------------------------------------------------
+  00FA'                         STATCLR:
+  00FA'   AF                            XRA     A
+  00FB'   32 0BC4'                      STA     STMSGF
+  00FE'   3A 0BBF'                      LDA     NSTAT
+  0101'   57                            MOV     D,A
+  0102'   1E 01                         MVI     E,1
+  0104'   CD 00D9'                      CALL    GOTOXY
+  0107'   11 0867'                      LXI     D,KLSTR
+  010A'   C3 00B2'                      JMP     OUTSTR
+                                
+                                ;------------------------------------------------------------
+                                ; STATMSG - display NUL-terminated message on the status row.
+                                ; Sets STMSGF so INFOBAR preserves the message for one cycle.
+                                ; Entry: DE = message address.
+                                ;------------------------------------------------------------
+  010D'                         STATMSG:
+  010D'   D5                            PUSH    D
+  010E'   CD 00FA'                      CALL    STATCLR
+  0111'   D1                            POP     D
+  0112'   3E 01                         MVI     A,1
+  0114'   32 0BC4'                      STA     STMSGF
+  0117'   C3 00B2'                      JMP     OUTSTR
+                                
+                                ;------------------------------------------------------------
+                                ; AUTOSCR - adjust HSCROL so cursor column (CSCOL) is visible.
+                                ; Sets DIRTY if HSCROL changes.
+                                ;------------------------------------------------------------
+  011A'                         AUTOSCR:
+  011A'   3E 0D                         MVI     A,BD_CSCOL
+  011C'   CD 0000*                      CALL    BDFLD           ; HL = &BD_CSCOL
+  011F'   46                            MOV     B,M             ; B = CSCOL
+                                
+  0120'   3A 0BB8'                      LDA     HSCROL
+  0123'   B8                            CMP     B               ; HSCROL - CSCOL
+  0124'   DA 0131'                      JC      AUS_RT          ; HSCROL < CSCOL
+  0127'   CA 014D'                      JZ      AUS_OK          ; HSCROL == CSCOL
+                                        ; HSCROL > CSCOL: scroll left
+  012A'   78                            MOV     A,B
+  012B'   32 0BB8'                      STA     HSCROL
+  012E'   C3 0148'                      JMP     AUS_DRT
+  0131'                         AUS_RT:
+  0131'   3A 0BB8'                      LDA     HSCROL
+  0134'   4F                            MOV     C,A
+  0135'   3A 0BBD'                      LDA     NCOLS
+  0138'   81                            ADD     C               ; A = HSCROL + NCOLS
+  0139'   4F                            MOV     C,A
+  013A'   78                            MOV     A,B             ; A = CSCOL
+  013B'   B9                            CMP     C               ; carry if CSCOL < HSCROL+NCOLS
+  013C'   DA 014D'                      JC      AUS_OK
+	MACRO-80 3.44	09-Dec-81	PAGE	1-9
+
+
+                                        ; CSCOL >= HSCROL+NCOLS: scroll right -> HSCROL = CSCOL-NCOLS+1
+  013F'   3A 0BC2'                      LDA     NCOLSM
+  0142'   4F                            MOV     C,A
+  0143'   78                            MOV     A,B
+  0144'   91                            SUB     C
+  0145'   32 0BB8'                      STA     HSCROL
+  0148'                         AUS_DRT:
+  0148'   3E 01                         MVI     A,1
+  014A'   32 0BB6'                      STA     DIRTY
+  014D'                         AUS_OK:
+  014D'   C9                            RET
+                                
+                                ;------------------------------------------------------------
+                                ; CURPOS - position hardware cursor to BD_CSROW / BD_CSCOL.
+                                ; Terminal row = CSROW + 1; screen col = CSCOL - HSCROL + 1 (1-based).
+                                ; Assumes AUTOSCR has run (HSCROL <= CSCOL < HSCROL+NCOLS).
+                                ;------------------------------------------------------------
+  014E'                         CURPOS:
+  014E'   3E 0C                         MVI     A,BD_CSROW
+  0150'   CD 0000*                      CALL    BDFLD           ; HL = &BD_CSROW
+  0153'   4E                            MOV     C,M             ; C = CSROW
+  0154'   23                            INX     H               ; HL = &BD_CSCOL
+  0155'   46                            MOV     B,M             ; B = CSCOL
+  0156'   79                            MOV     A,C
+  0157'   C6 01                         ADI     1
+  0159'   57                            MOV     D,A             ; D = terminal row
+  015A'   3A 0BB8'                      LDA     HSCROL
+  015D'   4F                            MOV     C,A
+  015E'   78                            MOV     A,B
+  015F'   91                            SUB     C               ; CSCOL - HSCROL
+  0160'   3C                            INR     A               ; +1 (1-based)
+  0161'   5F                            MOV     E,A             ; E = screen col
+  0162'   C3 00D9'                      JMP     GOTOXY
+                                
+                                ;------------------------------------------------------------
+                                ; SHOWMOD - write a mode indicator to the status row.
+                                ; Entry: DE = NUL-terminated mode string (or 0 to just clear).
+                                ;------------------------------------------------------------
+  0165'                         SHOWMOD:
+  0165'   D5                            PUSH    D
+  0166'   CD 00FA'                      CALL    STATCLR
+  0169'   D1                            POP     D
+  016A'   7A                            MOV     A,D
+  016B'   B3                            ORA     E
+  016C'   C8                            RZ
+  016D'   C3 00B2'                      JMP     OUTSTR
+                                
+                                ;------------------------------------------------------------
+                                ; PRFNAM - print filename from BD_FNAME ([DRIVE:]NAME[.EXT]).
+                                ;------------------------------------------------------------
+  0170'                         PRFNAM:
+  0170'   2A 0000*                      LHLD    CURBDP
+  0173'   11 0017                       LXI     D,BD_FNAME+1
+  0176'   19                            DAD     D
+  0177'   7E                            MOV     A,M
+  0178'   B7                            ORA     A
+	MACRO-80 3.44	09-Dec-81	PAGE	1-10
+
+
+  0179'   CA 01D7'                      JZ      PFN_NOFIL
+  017C'   2A 0000*                      LHLD    CURBDP
+  017F'   11 0016                       LXI     D,BD_FNAME
+  0182'   19                            DAD     D               ; HL = &drive byte
+  0183'   7E                            MOV     A,M
+  0184'   B7                            ORA     A
+  0185'   CA 0195'                      JZ      PFN_NM
+  0188'   E5                            PUSH    H
+  0189'   3D                            DCR     A
+  018A'   C6 41                         ADI     'A'
+  018C'   CD 00AE'                      CALL    OUTCHR
+  018F'   3E 3A                         MVI     A,':'
+  0191'   CD 00AE'                      CALL    OUTCHR
+  0194'   E1                            POP     H
+  0195'                         PFN_NM:
+  0195'   23                            INX     H               ; HL = &name[0]
+  0196'   06 08                         MVI     B,8
+  0198'                         PFN_NL:
+  0198'   7E                            MOV     A,M
+  0199'   B7                            ORA     A
+  019A'   CA 01AE'                      JZ      PFN_EX
+  019D'   FE 20                         CPI     ' '
+  019F'   CA 01AE'                      JZ      PFN_EX
+  01A2'   C5                            PUSH    B
+  01A3'   E5                            PUSH    H
+  01A4'   CD 00AE'                      CALL    OUTCHR
+  01A7'   E1                            POP     H
+  01A8'   C1                            POP     B
+  01A9'   23                            INX     H
+  01AA'   05                            DCR     B
+  01AB'   C2 0198'                      JNZ     PFN_NL
+  01AE'                         PFN_EX:
+  01AE'   2A 0000*                      LHLD    CURBDP
+  01B1'   11 001F                       LXI     D,BD_FNAME+9
+  01B4'   19                            DAD     D
+  01B5'   7E                            MOV     A,M
+  01B6'   B7                            ORA     A
+  01B7'   C8                            RZ
+  01B8'   FE 20                         CPI     ' '
+  01BA'   C8                            RZ
+  01BB'   E5                            PUSH    H
+  01BC'   3E 2E                         MVI     A,'.'
+  01BE'   CD 00AE'                      CALL    OUTCHR
+  01C1'   E1                            POP     H
+  01C2'   06 03                         MVI     B,3
+  01C4'                         PFN_EL:
+  01C4'   7E                            MOV     A,M
+  01C5'   B7                            ORA     A
+  01C6'   C8                            RZ
+  01C7'   FE 20                         CPI     ' '
+  01C9'   C8                            RZ
+  01CA'   C5                            PUSH    B
+  01CB'   E5                            PUSH    H
+  01CC'   CD 00AE'                      CALL    OUTCHR
+  01CF'   E1                            POP     H
+  01D0'   C1                            POP     B
+	MACRO-80 3.44	09-Dec-81	PAGE	1-11
+
+
+  01D1'   23                            INX     H
+  01D2'   05                            DCR     B
+  01D3'   C2 01C4'                      JNZ     PFN_EL
+  01D6'   C9                            RET
+  01D7'                         PFN_NOFIL:
+  01D7'   11 0881'                      LXI     D,NOFNSTR
+  01DA'   C3 00B2'                      JMP     OUTSTR
+                                
+                                ;============================================================
+                                ; VRD_INIT - initialise the virtual reader at the start of TOPLN.
+                                ; Sets VPTR, VEND1, VRDGAP, VEND2; skips TOPLN LFs.
+                                ;============================================================
+  01DD'                         VRD_INIT:
+  01DD'   3E 00                         MVI     A,BD_BSTAR
+  01DF'   CD 0245'                      CALL    VLFLD
+  01E2'   22 0ED4'                      SHLD    VRBASE
+  01E5'   3E 04                         MVI     A,BD_GAPBG
+  01E7'   CD 0245'                      CALL    VLFLD
+  01EA'   E5                            PUSH    H
+  01EB'   2A 0ED4'                      LHLD    VRBASE
+  01EE'   D1                            POP     D
+  01EF'   19                            DAD     D               ; base + GAPBG
+  01F0'   22 0ED8'                      SHLD    VEND1
+  01F3'   3E 06                         MVI     A,BD_GAPEN
+  01F5'   CD 0245'                      CALL    VLFLD
+  01F8'   E5                            PUSH    H
+  01F9'   2A 0ED4'                      LHLD    VRBASE
+  01FC'   D1                            POP     D
+  01FD'   19                            DAD     D               ; base + GAPEN
+  01FE'   22 0EDA'                      SHLD    VRDGAP
+  0201'   3E 02                         MVI     A,BD_BSIZE
+  0203'   CD 0245'                      CALL    VLFLD
+  0206'   E5                            PUSH    H
+  0207'   2A 0ED4'                      LHLD    VRBASE
+  020A'   D1                            POP     D
+  020B'   19                            DAD     D               ; base + BSIZE
+  020C'   22 0EDC'                      SHLD    VEND2
+  020F'   2A 0ED4'                      LHLD    VRBASE
+  0212'   22 0ED6'                      SHLD    VPTR
+                                        ; --- seek to the top-of-screen line: scan BACK from the cursor ---
+                                        ; All text before the cursor is contiguous in R1 (the gap is AT the
+                                        ; cursor), so the top visible line is the start of the line CSROW rows
+                                        ; above the cursor = just after the (CSROW+1)th linefeed going back.
+                                        ; Bounded by CSROW (<= NEDIT), so a redraw near the bottom of a big
+                                        ; resident file no longer rescans the whole buffer (O(screen), not
+                                        ; O(TOPLN)).  Lands on the same line the old forward TOPLN-skip did,
+                                        ; since CSROW = winline - TOPLN.
+  0215'   3E 0C                         MVI     A,BD_CSROW
+  0217'   CD 0245'                      CALL    VLFLD
+  021A'   7D                            MOV     A,L
+  021B'   3C                            INR     A               ; (CSROW + 1) linefeeds to find going back
+  021C'   4F                            MOV     C,A
+  021D'   2A 0ED8'                      LHLD    VEND1           ; HL = base + GAPBG = cursor (end of R1)
+  0220'                         VRDI_BK:
+  0220'   EB                            XCHG                    ; DE = ptr
+  0221'   2A 0ED4'                      LHLD    VRBASE          ; HL = base
+	MACRO-80 3.44	09-Dec-81	PAGE	1-12
+
+
+  0224'   7B                            MOV     A,E
+  0225'   95                            SUB     L
+  0226'   47                            MOV     B,A
+  0227'   7A                            MOV     A,D
+  0228'   9C                            SBB     H
+  0229'   B0                            ORA     B
+  022A'   CA 023E'                      JZ      VRDI_TOP        ; reached buffer start -> top = base
+  022D'   EB                            XCHG                    ; HL = ptr
+  022E'   2B                            DCX     H
+  022F'   7E                            MOV     A,M
+  0230'   FE 0A                         CPI     LF
+  0232'   C2 0220'                      JNZ     VRDI_BK
+  0235'   0D                            DCR     C
+  0236'   C2 0220'                      JNZ     VRDI_BK
+  0239'   23                            INX     H               ; top line starts just after that LF
+  023A'   22 0ED6'                      SHLD    VPTR
+  023D'   C9                            RET
+  023E'                         VRDI_TOP:
+  023E'   2A 0ED4'                      LHLD    VRBASE
+  0241'   22 0ED6'                      SHLD    VPTR
+  0244'   C9                            RET
+                                
+                                ;------------------------------------------------------------
+                                ; VLFLD - load 16-bit descriptor field (local; like VIBUF GBLDHW).
+                                ; Entry: A = BD_xxx offset.  Exit: HL = value; BC,DE preserved.
+                                ;------------------------------------------------------------
+  0245'                         VLFLD:
+  0245'   2A 0000*                      LHLD    CURBDP
+  0248'   85                            ADD     L
+  0249'   6F                            MOV     L,A
+  024A'   3E 00                         MVI     A,0
+  024C'   8C                            ADC     H
+  024D'   67                            MOV     H,A
+  024E'   7E                            MOV     A,M
+  024F'   23                            INX     H
+  0250'   66                            MOV     H,M
+  0251'   6F                            MOV     L,A
+  0252'   C9                            RET
+                                
+                                ;============================================================
+                                ; VRD_NEXT - next byte from the virtual reader (R1 then R2 as one stream).
+                                ; Exit: A = byte; A = FFH at end of buffer; HL,DE clobbered.
+                                ;============================================================
+  0253'                         VRD_NEXT:
+  0253'   2A 0ED6'                      LHLD    VPTR            ; HL = current ptr (loaded once)
+  0256'   EB                            XCHG                    ; DE = ptr
+  0257'   2A 0ED8'                      LHLD    VEND1           ; at the gap?  ptr == VEND1
+  025A'   7C                            MOV     A,H
+  025B'   BA                            CMP     D
+  025C'   C2 0268'                      JNZ     VRN_CHK
+  025F'   7D                            MOV     A,L
+  0260'   BB                            CMP     E
+  0261'   C2 0268'                      JNZ     VRN_CHK
+  0264'   2A 0EDA'                      LHLD    VRDGAP          ; jump across the gap to the R2 head
+  0267'   EB                            XCHG                    ; DE = VRDGAP (new ptr)
+  0268'                         VRN_CHK:
+	MACRO-80 3.44	09-Dec-81	PAGE	1-13
+
+
+  0268'   2A 0EDC'                      LHLD    VEND2           ; end of buffer?  ptr (DE) >= VEND2
+  026B'   7C                            MOV     A,H
+  026C'   BA                            CMP     D
+  026D'   DA 027F'                      JC      VRN_END
+  0270'   C2 0278'                      JNZ     VRN_RD
+  0273'   7B                            MOV     A,E
+  0274'   BD                            CMP     L
+  0275'   D2 027F'                      JNC     VRN_END
+  0278'                         VRN_RD:
+  0278'   EB                            XCHG                    ; HL = ptr
+  0279'   7E                            MOV     A,M             ; A = byte
+  027A'   23                            INX     H
+  027B'   22 0ED6'                      SHLD    VPTR            ; advance
+  027E'   C9                            RET
+  027F'                         VRN_END:
+  027F'   3E FF                         MVI     A,0FFH
+  0281'   C9                            RET
+                                
+                                
+                                ;============================================================
+                                ; SCRDRAW - full screen redraw.  Renders EDITROW rows from TOPLN with
+                                ; HSCROL.  Rows past EOF show "~".  Clears DIRTY and DRTLINE.
+                                ; Reads only resident RAM (via the virtual reader) -- never disk.
+                                ;
+                                ; The repaint is done in place: each row is positioned, erased to EOL (ESC[K
+                                ; in SDPOS), then drawn -- so the screen updates top-to-bottom without the
+                                ; whole-screen blank flash of an up-front ESC[2J.  The status row is blanked
+                                ; via STATCLR at the end (SDDN), matching the old ESC[2J behaviour.
+                                ;============================================================
+  0282'                         SCRDRAW:
+  0282'   11 086B'                      LXI     D,HIDSTR
+  0285'   CD 00B2'                      CALL    OUTSTR
+  0288'   CD 01DD'                      CALL    VRD_INIT
+  028B'   3E 01                         MVI     A,1
+  028D'   32 0CCE'                      STA     SDROW
+  0290'                         SDLP:
+  0290'   3A 0BC1'                      LDA     NEDITP
+  0293'   47                            MOV     B,A
+  0294'   3A 0CCE'                      LDA     SDROW
+  0297'   B8                            CMP     B
+  0298'   D2 0381'                      JNC     SDDN            ; all edit rows done
+  029B'   CD 03A3'                      CALL    SDPOS           ; position to col 1 of this row (home / CR,LF)
+  029E'   21 0CD1'                      LXI     H,LINEBUF
+  02A1'   22 0EDE'                      SHLD    VRWP
+  02A4'   06 00                         MVI     B,0             ; byte count
+  02A6'   0E 00                         MVI     C,0             ; EOF flag
+  02A8'                         SDFIL:
+  02A8'   78                            MOV     A,B
+  02A9'   FE FF                         CPI     MAXCOLS
+  02AB'   D2 02DA'                      JNC     SDFULL
+  02AE'   CD 0253'                      CALL    VRD_NEXT
+  02B1'   FE FF                         CPI     0FFH
+  02B3'   CA 02EA'                      JZ      SDEOF1
+  02B6'   FE 0A                         CPI     LF
+  02B8'   CA 02C7'                      JZ      SDLEND
+  02BB'   2A 0EDE'                      LHLD    VRWP
+	MACRO-80 3.44	09-Dec-81	PAGE	1-14
+
+
+  02BE'   77                            MOV     M,A
+  02BF'   23                            INX     H
+  02C0'   22 0EDE'                      SHLD    VRWP
+  02C3'   04                            INR     B
+  02C4'   C3 02A8'                      JMP     SDFIL
+  02C7'                         SDLEND:
+                                        ; line terminated by LF: a CR immediately before it is part of the
+                                        ; line break (verbatim storage, VI.INC) -- drop it so it is not sent
+                                        ; to the terminal.
+  02C7'   78                            MOV     A,B
+  02C8'   B7                            ORA     A
+  02C9'   CA 02EC'                      JZ      SDOUT
+  02CC'   2A 0EDE'                      LHLD    VRWP
+  02CF'   2B                            DCX     H
+  02D0'   7E                            MOV     A,M
+  02D1'   FE 0D                         CPI     CR
+  02D3'   C2 02EC'                      JNZ     SDOUT
+  02D6'   05                            DCR     B
+  02D7'   C3 02EC'                      JMP     SDOUT
+  02DA'                         SDFULL:
+  02DA'   CD 0253'                      CALL    VRD_NEXT
+  02DD'   FE FF                         CPI     0FFH
+  02DF'   CA 02EA'                      JZ      SDEOF1
+  02E2'   FE 0A                         CPI     LF
+  02E4'   C2 02DA'                      JNZ     SDFULL
+  02E7'   C3 02EC'                      JMP     SDOUT
+  02EA'                         SDEOF1:
+  02EA'   0E 01                         MVI     C,1
+  02EC'                         SDOUT:
+  02EC'   79                            MOV     A,C
+  02ED'   32 0CD0'                      STA     SDEOFL          ; save EOF flag first (TABEXP clobbers C)
+  02F0'   CD 04BB'                      CALL    TABEXP          ; LINEBUF[0..B) raw -> DSPBUF; B = display count
+  02F3'   78                            MOV     A,B
+  02F4'   32 0CCF'                      STA     SDCNT
+  02F7'   3A 0BB8'                      LDA     HSCROL
+  02FA'   5F                            MOV     E,A
+  02FB'   3A 0CCF'                      LDA     SDCNT
+  02FE'   47                            MOV     B,A
+  02FF'   7B                            MOV     A,E
+  0300'   B8                            CMP     B               ; HSCROL vs total
+  0301'   D2 0335'                      JNC     SDNO_VIS        ; HSCROL >= total
+                                        ; visible = min(total - HSCROL, NCOLS)
+  0304'   78                            MOV     A,B
+  0305'   93                            SUB     E
+  0306'   4F                            MOV     C,A
+  0307'   3A 0BC3'                      LDA     NCOLSP
+  030A'   57                            MOV     D,A
+  030B'   79                            MOV     A,C
+  030C'   BA                            CMP     D
+  030D'   DA 0313'                      JC      SDVIS1
+  0310'   3A 0BBD'                      LDA     NCOLS
+  0313'                         SDVIS1:
+  0313'   47                            MOV     B,A             ; B = visible count
+  0314'   21 0DD1'                      LXI     H,DSPBUF        ; emit from the tab-expanded copy
+  0317'   7B                            MOV     A,E             ; HSCROL
+  0318'   85                            ADD     L
+	MACRO-80 3.44	09-Dec-81	PAGE	1-15
+
+
+  0319'   6F                            MOV     L,A
+  031A'   3E 00                         MVI     A,0
+  031C'   8C                            ADC     H
+  031D'   67                            MOV     H,A
+  031E'                         SDFAST:
+  031E'   7E                            MOV     A,M
+  031F'   C5                            PUSH    B
+  0320'   E5                            PUSH    H
+  0321'   CD 00AE'                      CALL    OUTCHR
+  0324'   E1                            POP     H
+  0325'   C1                            POP     B
+  0326'   23                            INX     H
+  0327'   05                            DCR     B
+  0328'   C2 031E'                      JNZ     SDFAST
+  032B'   3A 0CD0'                      LDA     SDEOFL
+  032E'   B7                            ORA     A
+  032F'   C2 035D'                      JNZ     SDEOF
+  0332'   C3 0353'                      JMP     SDNXT
+  0335'                         SDNO_VIS:
+  0335'   3A 0CD0'                      LDA     SDEOFL
+  0338'   B7                            ORA     A
+  0339'   CA 0353'                      JZ      SDNXT           ; line ended with LF: blank row
+                                        ; EOF: tilde unless this is the cursor row
+  033C'   3E 0C                         MVI     A,BD_CSROW
+  033E'   CD 0245'                      CALL    VLFLD
+  0341'   7D                            MOV     A,L
+  0342'   3C                            INR     A               ; CSROW+1
+  0343'   47                            MOV     B,A
+  0344'   3A 0CCE'                      LDA     SDROW
+  0347'   B8                            CMP     B
+  0348'   CA 0353'                      JZ      SDNXT           ; cursor row: blank, no tilde
+  034B'   3E 7E                         MVI     A,'~'
+  034D'   CD 00AE'                      CALL    OUTCHR
+  0350'   C3 035D'                      JMP     SDEOF
+  0353'                         SDNXT:
+  0353'   3A 0CCE'                      LDA     SDROW
+  0356'   3C                            INR     A
+  0357'   32 0CCE'                      STA     SDROW
+  035A'   C3 0290'                      JMP     SDLP
+  035D'                         SDEOF:
+  035D'   3A 0CCE'                      LDA     SDROW
+  0360'   3C                            INR     A
+  0361'   32 0CCE'                      STA     SDROW
+  0364'                         SDEFT:
+  0364'   3A 0BC1'                      LDA     NEDITP
+  0367'   47                            MOV     B,A
+  0368'   3A 0CCE'                      LDA     SDROW
+  036B'   B8                            CMP     B
+  036C'   D2 0381'                      JNC     SDDN
+  036F'   CD 03A3'                      CALL    SDPOS           ; position to col 1 of this row (home / CR,LF)
+  0372'   3E 7E                         MVI     A,'~'
+  0374'   CD 00AE'                      CALL    OUTCHR
+  0377'   3A 0CCE'                      LDA     SDROW
+  037A'   3C                            INR     A
+  037B'   32 0CCE'                      STA     SDROW
+  037E'   C3 0364'                      JMP     SDEFT
+	MACRO-80 3.44	09-Dec-81	PAGE	1-16
+
+
+  0381'                         SDDN:
+  0381'   3A 0BC4'                      LDA     STMSGF          ; a status message posted this cycle (search msgs,
+  0384'   B7                            ORA     A               ; etc.) must survive the redraw it triggered
+  0385'   C2 038E'                      JNZ     SDDN_MSG
+  0388'   CD 00FA'                      CALL    STATCLR         ; blank the status row (old ESC[2J cleared it too)
+  038B'   C3 0392'                      JMP     SDDN_CUR
+  038E'                         SDDN_MSG:
+  038E'   AF                            XRA     A
+  038F'   32 0BC4'                      STA     STMSGF          ; consume: preserved for THIS redraw only
+  0392'                         SDDN_CUR:
+  0392'   11 0872'                      LXI     D,SHWSTR
+  0395'   CD 00B2'                      CALL    OUTSTR
+  0398'   CD 014E'                      CALL    CURPOS
+  039B'   AF                            XRA     A
+  039C'   32 0BB6'                      STA     DIRTY
+  039F'   32 0BB7'                      STA     DRTLINE
+  03A2'   C9                            RET
+                                
+                                ;------------------------------------------------------------
+                                ; SDPOS - position to column 1 of the current draw row (SDROW) and erase it.
+                                ; Row 1 homes the cursor (ESC[H); every later row emits CR,LF to step down one
+                                ; row to column 1.  This replaces a per-row ESC[r;cH (~6-7 bytes) with 2 bytes
+                                ; for positioning.  Each row is then erased to EOL (ESC[K) before SCRDRAW draws
+                                ; over it, so the repaint needs no up-front ESC[2J -- the screen updates in
+                                ; place with no blank flash.  Safe because: rendered content is clipped to
+                                ; NCOLS so a row never auto-wraps (and CR cancels any pending wrap); and rows
+                                ; are drawn strictly 1..NEDIT, so no LF is ever issued at the bottom screen
+                                ; line (which would scroll).  Requires the scroll region to span the screen,
+                                ; which every VT100 line primitive restores before returning.
+                                ;------------------------------------------------------------
+  03A3'                         SDPOS:
+  03A3'   3A 0CCE'                      LDA     SDROW
+  03A6'   FE 01                         CPI     1
+  03A8'   C2 03B4'                      JNZ     SDP_NL
+  03AB'   11 0860'                      LXI     D,HOMSTR        ; first row: home
+  03AE'   CD 00B2'                      CALL    OUTSTR
+  03B1'   C3 03BA'                      JMP     SDP_EL
+  03B4'                         SDP_NL:
+  03B4'   11 0864'                      LXI     D,CRLFST        ; later rows: CR,LF to next row, column 1
+  03B7'   CD 00B2'                      CALL    OUTSTR
+  03BA'                         SDP_EL:
+  03BA'   11 0867'                      LXI     D,KLSTR         ; erase the row to EOL (replaces up-front ESC[2J)
+  03BD'   C3 00B2'                      JMP     OUTSTR
+                                
+                                ;============================================================
+                                ; SCRLNE - current-line update for the main loop's DRTLINE branch.  When the
+                                ; insert/replace handler armed an incremental char emit (FASTOP set) and it is
+                                ; safe, emit just that char via the VT100 insert/overwrite-char primitives
+                                ; instead of repainting the whole line; otherwise fall back to SCREDCL.
+                                ;   FASTOP 1 = insert (shift the rest of the line right with ESC[@)
+                                ;   FASTOP 2 = overwrite (no shift; print over the cursor cell)
+                                ;   FASTOP 3 = delete FASTN cells at the cursor (ESC[P, shift the rest left)
+                                ; The terminal cursor is still at the pre-keystroke position (the insertion
+                                ; point) from the previous CURPOS, so no repositioning is needed.  Guards:
+                                ; the affected cell must be visible (CSCOL > HSCROL), and for an insert there
+                                ; must be no TAB between the cursor and end of line (a tab would re-stop and
+	MACRO-80 3.44	09-Dec-81	PAGE	1-17
+
+
+                                ; the terminal's 1-cell shift would be wrong).
+                                ;
+                                ; Exit: A = 1 if the char was emitted incrementally -- the terminal cursor
+                                ; advanced exactly one cell and now sits at the new BD_CSCOL, so the caller
+                                ; may SKIP the trailing CURPOS (a redundant ESC[r;cH).  A = 0 if it fell back
+                                ; to SCREDCL (which moved the cursor), so the caller MUST run CURPOS.
+                                ;============================================================
+  03C0'                         SCRLNE:
+  03C0'   3A 0ED1'                      LDA     FASTOP
+  03C3'   B7                            ORA     A
+  03C4'   CA 041F'                      JZ      SLN_FULL
+  03C7'   FE 03                         CPI     3
+  03C9'   CA 03F7'                      JZ      SLN_DEL         ; delete uses its own (looser) visibility guard
+                                        ; insert/overwrite: the edited cell (CSCOL-1) must be on screen: CSCOL > HSCROL
+  03CC'   3E 0D                         MVI     A,BD_CSCOL
+  03CE'   CD 0000*                      CALL    BDFLD
+  03D1'   46                            MOV     B,M             ; B = CSCOL
+  03D2'   3A 0BB8'                      LDA     HSCROL
+  03D5'   B8                            CMP     B               ; carry iff HSCROL < CSCOL
+  03D6'   D2 041F'                      JNC     SLN_FULL        ; cell not safely visible -> full line redraw
+  03D9'   3A 0ED1'                      LDA     FASTOP
+  03DC'   FE 02                         CPI     2
+  03DE'   CA 0416'                      JZ      SLN_OVR
+                                        ; insert: bail if a TAB lies between the cursor and end of line
+  03E1'   CD 0424'                      CALL    TABAFT
+  03E4'   B7                            ORA     A
+  03E5'   C2 041F'                      JNZ     SLN_FULL
+  03E8'   21 0001                       LXI     H,1
+  03EB'   CD 0549'                      CALL    OUTICH          ; ESC[1@ : open one cell, shift the rest right
+  03EE'   3A 0ED2'                      LDA     FASTCH
+  03F1'   CD 00AE'                      CALL    OUTCHR
+  03F4'   3E 01                         MVI     A,1             ; fast path: cursor already correct, skip CURPOS
+  03F6'   C9                            RET
+  03F7'                         SLN_DEL:
+                                        ; delete FASTN cells at the cursor (cw/ce).  Eligibility (forward motion,
+                                        ; in-line, no TAB in [cursor,EOL)) was checked pre-delete by the caller,
+                                        ; so a tight ESC[NP is correct; the cursor does not move.  Visibility: the
+                                        ; cursor CELL must be on screen, i.e. CSCOL >= HSCROL (the deletion starts
+                                        ; AT the cursor, unlike insert/overwrite whose cell is CSCOL-1).
+  03F7'   3E 0D                         MVI     A,BD_CSCOL
+  03F9'   CD 0000*                      CALL    BDFLD
+  03FC'   46                            MOV     B,M             ; B = CSCOL
+  03FD'   3A 0BB8'                      LDA     HSCROL
+  0400'   B8                            CMP     B               ; CY if HSCROL < CSCOL; Z if equal
+  0401'   DA 0407'                      JC      SLN_DOK
+  0404'   C2 041F'                      JNZ     SLN_FULL        ; HSCROL > CSCOL -> cursor left of viewport
+  0407'                         SLN_DOK:
+                                        ; cw/ce enters insert mode, and ENTINS just wrote "-- INSERT --" on the
+                                        ; status row -- so the terminal cursor is NOT on the edit line.  Position
+                                        ; it before deleting (still far cheaper than a full SCREDCL repaint).
+  0407'   CD 014E'                      CALL    CURPOS
+  040A'   3A 0ED3'                      LDA     FASTN
+  040D'   6F                            MOV     L,A
+  040E'   26 00                         MVI     H,0
+  0410'   CD 0559'                      CALL    OUTDCH          ; ESC[<N>P : delete N cells, shift the rest left
+  0413'   3E 01                         MVI     A,1             ; cursor already at the edit cell, skip outer CURPOS
+	MACRO-80 3.44	09-Dec-81	PAGE	1-18
+
+
+  0415'   C9                            RET
+  0416'                         SLN_OVR:
+  0416'   3A 0ED2'                      LDA     FASTCH
+  0419'   CD 00AE'                      CALL    OUTCHR          ; overwrite the cursor cell in place
+  041C'   3E 01                         MVI     A,1             ; fast path: cursor already correct, skip CURPOS
+  041E'   C9                            RET
+  041F'                         SLN_FULL:
+  041F'   CD 0462'                      CALL    SCREDCL
+  0422'   AF                            XRA     A               ; full redraw moved the cursor: caller runs CURPOS
+  0423'   C9                            RET
+                                
+                                ;------------------------------------------------------------
+                                ; TABAFT - A=1 if a TAB occurs between the cursor and end of the current line,
+                                ; else A=0.  Scans R2 (base+GAPEN .. base+BSIZE) until LF/CR/end.
+                                ;------------------------------------------------------------
+  0424'                         TABAFT:
+  0424'   3E 06                         MVI     A,BD_GAPEN
+  0426'   CD 0000*                      CALL    GBLDHW
+  0429'   EB                            XCHG                    ; DE = GAPEN
+  042A'   3E 00                         MVI     A,BD_BSTAR
+  042C'   CD 0000*                      CALL    GBLDHW          ; HL = base
+  042F'   19                            DAD     D               ; HL = base+GAPEN = cursor (R2 head)
+  0430'   E5                            PUSH    H
+  0431'   3E 02                         MVI     A,BD_BSIZE
+  0433'   CD 0000*                      CALL    GBLDHW
+  0436'   EB                            XCHG                    ; DE = BSIZE
+  0437'   3E 00                         MVI     A,BD_BSTAR
+  0439'   CD 0000*                      CALL    GBLDHW
+  043C'   19                            DAD     D               ; HL = base+BSIZE = R2 end
+  043D'   EB                            XCHG                    ; DE = R2 end
+  043E'   E1                            POP     H               ; HL = cursor
+  043F'                         TAF_LP:
+  043F'   7D                            MOV     A,L
+  0440'   BB                            CMP     E
+  0441'   C2 0449'                      JNZ     TAF_NE
+  0444'   7C                            MOV     A,H
+  0445'   BA                            CMP     D
+  0446'   CA 0460'                      JZ      TAF_NO          ; reached end of buffer
+  0449'                         TAF_NE:
+  0449'   7E                            MOV     A,M
+  044A'   FE 0A                         CPI     LF
+  044C'   CA 0460'                      JZ      TAF_NO          ; end of line
+  044F'   FE 0D                         CPI     CR
+  0451'   CA 0460'                      JZ      TAF_NO          ; CR break (CRLF) ends the displayed line
+  0454'   FE 09                         CPI     TAB
+  0456'   CA 045D'                      JZ      TAF_YES
+  0459'   23                            INX     H
+  045A'   C3 043F'                      JMP     TAF_LP
+  045D'                         TAF_YES:
+  045D'   3E 01                         MVI     A,1
+  045F'   C9                            RET
+  0460'                         TAF_NO:
+  0460'   AF                            XRA     A
+  0461'   C9                            RET
+                                
+                                ;============================================================
+	MACRO-80 3.44	09-Dec-81	PAGE	1-19
+
+
+                                ; SCREDCL - redraw the current line only.  Positions to CSROW+1, erases,
+                                ; writes the line via GBGETLN (with HSCROL).  Clears DRTLINE.
+                                ; Caller positions the hardware cursor afterwards (CURPOS).
+                                ;============================================================
+  0462'                         SCREDCL:
+  0462'   3E 0C                         MVI     A,BD_CSROW
+  0464'   CD 0000*                      CALL    BDFLD
+  0467'   7E                            MOV     A,M
+  0468'   C6 01                         ADI     1
+  046A'   57                            MOV     D,A             ; D = terminal row (CSROW + 1)
+  046B'   CD 0473'                      CALL    SCREDAT
+  046E'   AF                            XRA     A
+  046F'   32 0BB7'                      STA     DRTLINE
+  0472'   C9                            RET
+                                
+                                ;------------------------------------------------------------
+                                ; SCREDAT - erase and redraw the CURRENT line at terminal row D (1-based).
+                                ; Like SCREDCL but the row is a parameter and DRTLINE is left alone, so callers
+                                ; can paint several lines at successive rows (e.g. a multi-line put).
+                                ;------------------------------------------------------------
+  0473'                         SCREDAT:
+  0473'   1E 01                         MVI     E,1
+  0475'   CD 00D9'                      CALL    GOTOXY
+  0478'   11 0867'                      LXI     D,KLSTR
+  047B'   CD 00B2'                      CALL    OUTSTR
+  047E'   11 0CD1'                      LXI     D,LINEBUF
+  0481'   06 FF                         MVI     B,MAXCOLS
+  0483'   CD 0000*                      CALL    GBGETLN         ; B = total chars
+  0486'   C3 0489'                      JMP     SCROUTLN        ; output the visible portion (HSCROL + NCOLS clip)
+                                
+                                
+                                ;------------------------------------------------------------
+                                ; SCROUTLN - output LINEBUF[0..B) clipped to the viewport (HSCROL .. +NCOLS) at
+                                ; the current cursor position.  Entry: B = total chars in LINEBUF.  Plain (no
+                                ; highlight).  Shared by SCREDCL and OUTBOTLN.
+                                ;------------------------------------------------------------
+  0489'                         SCROUTLN:
+  0489'   CD 04BB'                      CALL    TABEXP          ; LINEBUF[0..B) raw -> DSPBUF; B = display count
+  048C'   3A 0BB8'                      LDA     HSCROL
+  048F'   5F                            MOV     E,A
+  0490'   78                            MOV     A,B
+  0491'   BB                            CMP     E
+  0492'   C8                            RZ                      ; total == HSCROL -> nothing visible
+  0493'   D8                            RC                      ; total <  HSCROL -> nothing visible
+  0494'   93                            SUB     E               ; total - HSCROL
+  0495'   4F                            MOV     C,A
+  0496'   3A 0BC3'                      LDA     NCOLSP
+  0499'   57                            MOV     D,A
+  049A'   79                            MOV     A,C
+  049B'   BA                            CMP     D
+  049C'   DA 04A2'                      JC      SCRO_VG
+  049F'   3A 0BBD'                      LDA     NCOLS
+  04A2'                         SCRO_VG:
+  04A2'   47                            MOV     B,A             ; B = visible count
+  04A3'   21 0DD1'                      LXI     H,DSPBUF        ; emit from the tab-expanded copy
+  04A6'   7B                            MOV     A,E             ; HSCROL
+	MACRO-80 3.44	09-Dec-81	PAGE	1-20
+
+
+  04A7'   85                            ADD     L
+  04A8'   6F                            MOV     L,A
+  04A9'   3E 00                         MVI     A,0
+  04AB'   8C                            ADC     H
+  04AC'   67                            MOV     H,A
+  04AD'                         SCRO_LP:
+  04AD'   7E                            MOV     A,M
+  04AE'   C5                            PUSH    B
+  04AF'   E5                            PUSH    H
+  04B0'   CD 00AE'                      CALL    OUTCHR
+  04B3'   E1                            POP     H
+  04B4'   C1                            POP     B
+  04B5'   23                            INX     H
+  04B6'   05                            DCR     B
+  04B7'   C2 04AD'                      JNZ     SCRO_LP
+  04BA'   C9                            RET
+                                
+                                ;------------------------------------------------------------
+                                ; TABEXP - expand tabs in LINEBUF[0..B) into DSPBUF, tab stops every TABWID
+                                ; columns.  A tab emits at least one space and advances to the next stop.
+                                ; Output is clamped to MAXCOLS display cells.  Entry: B = raw byte count.
+                                ; Exit: B = display cell count.  Clobbers A, C, D, E, H, L.
+                                ;------------------------------------------------------------
+  04BB'                         TABEXP:
+  04BB'   21 0CD1'                      LXI     H,LINEBUF       ; HL = source
+  04BE'   11 0DD1'                      LXI     D,DSPBUF        ; DE = dest
+  04C1'   0E 00                         MVI     C,0             ; C = display column produced
+  04C3'                         TBX_LP:
+  04C3'   78                            MOV     A,B
+  04C4'   B7                            ORA     A
+  04C5'   CA 04F1'                      JZ      TBX_DN
+  04C8'   7E                            MOV     A,M
+  04C9'   FE 09                         CPI     TAB
+  04CB'   CA 04DB'                      JZ      TBX_TAB
+                                        ; ordinary byte: store if there is room
+  04CE'   79                            MOV     A,C
+  04CF'   FE FF                         CPI     MAXCOLS
+  04D1'   D2 04EC'                      JNC     TBX_NX          ; display full -> drop
+  04D4'   7E                            MOV     A,M
+  04D5'   12                            STAX    D
+  04D6'   13                            INX     D
+  04D7'   0C                            INR     C
+  04D8'   C3 04EC'                      JMP     TBX_NX
+  04DB'                         TBX_TAB:
+                                        ; emit spaces until the column is a multiple of TABWID (>=1 space)
+  04DB'                         TBX_TS:
+  04DB'   79                            MOV     A,C
+  04DC'   FE FF                         CPI     MAXCOLS
+  04DE'   D2 04EC'                      JNC     TBX_NX          ; display full -> stop expanding
+  04E1'   3E 20                         MVI     A,' '
+  04E3'   12                            STAX    D
+  04E4'   13                            INX     D
+  04E5'   0C                            INR     C
+  04E6'   79                            MOV     A,C
+  04E7'   E6 07                         ANI     TABWID-1        ; column MOD TABWID (power of two)
+  04E9'   C2 04DB'                      JNZ     TBX_TS
+	MACRO-80 3.44	09-Dec-81	PAGE	1-21
+
+
+  04EC'                         TBX_NX:
+  04EC'   23                            INX     H
+  04ED'   05                            DCR     B
+  04EE'   C3 04C3'                      JMP     TBX_LP
+  04F1'                         TBX_DN:
+  04F1'   41                            MOV     B,C             ; B = display cell count
+  04F2'   C9                            RET
+                                
+                                ;------------------------------------------------------------
+                                ; OUTN16 - print HL as unsigned decimal, no leading zeros (HL=0 -> "0").
+                                ;------------------------------------------------------------
+  04F3'                         OUTN16:
+  04F3'   06 00                         MVI     B,0
+  04F5'   11 2710                       LXI     D,10000
+  04F8'   CD 0516'                      CALL    ONDIG
+  04FB'   11 03E8                       LXI     D,1000
+  04FE'   CD 0516'                      CALL    ONDIG
+  0501'   11 0064                       LXI     D,100
+  0504'   CD 0516'                      CALL    ONDIG
+  0507'   11 000A                       LXI     D,10
+  050A'   CD 0516'                      CALL    ONDIG
+  050D'   7D                            MOV     A,L
+  050E'   C6 30                         ADI     '0'
+  0510'   C5                            PUSH    B
+  0511'   CD 00AE'                      CALL    OUTCHR
+  0514'   C1                            POP     B
+  0515'   C9                            RET
+  0516'                         ONDIG:
+  0516'   D5                            PUSH    D
+  0517'   0E 00                         MVI     C,0
+  0519'                         ONDGLP:
+  0519'   7D                            MOV     A,L
+  051A'   93                            SUB     E
+  051B'   7C                            MOV     A,H
+  051C'   9A                            SBB     D
+  051D'   DA 052A'                      JC      ONDGPR
+  0520'   7D                            MOV     A,L
+  0521'   93                            SUB     E
+  0522'   6F                            MOV     L,A
+  0523'   7C                            MOV     A,H
+  0524'   9A                            SBB     D
+  0525'   67                            MOV     H,A
+  0526'   0C                            INR     C
+  0527'   C3 0519'                      JMP     ONDGLP
+  052A'                         ONDGPR:
+  052A'   D1                            POP     D
+  052B'   79                            MOV     A,C
+  052C'   B7                            ORA     A
+  052D'   C2 053D'                      JNZ     ONDGNZ
+  0530'   78                            MOV     A,B
+  0531'   B7                            ORA     A
+  0532'   C8                            RZ
+  0533'   E5                            PUSH    H
+  0534'   C5                            PUSH    B
+  0535'   3E 30                         MVI     A,'0'
+  0537'   CD 00AE'                      CALL    OUTCHR
+	MACRO-80 3.44	09-Dec-81	PAGE	1-22
+
+
+  053A'   C1                            POP     B
+  053B'   E1                            POP     H
+  053C'   C9                            RET
+  053D'                         ONDGNZ:
+  053D'   06 01                         MVI     B,1
+  053F'   C6 30                         ADI     '0'
+  0541'   E5                            PUSH    H
+  0542'   C5                            PUSH    B
+  0543'   CD 00AE'                      CALL    OUTCHR
+  0546'   C1                            POP     B
+  0547'   E1                            POP     H
+  0548'   C9                            RET
+                                
+                                ;------------------------------------------------------------
+                                ; OUTICH - emit ESC[N@ (insert N blanks at cursor).  Entry: HL = N.
+                                ;------------------------------------------------------------
+  0549'                         OUTICH:
+  0549'   E5                            PUSH    H
+  054A'   11 0858'                      LXI     D,CSIPFX
+  054D'   CD 00B2'                      CALL    OUTSTR
+  0550'   E1                            POP     H
+  0551'   CD 04F3'                      CALL    OUTN16
+  0554'   3E 40                         MVI     A,'@'
+  0556'   C3 00AE'                      JMP     OUTCHR
+                                
+                                ;------------------------------------------------------------
+                                ; OUTDCH - emit ESC[NP (delete N chars at cursor, shift the rest left).
+                                ; Entry: HL = N.
+                                ;------------------------------------------------------------
+  0559'                         OUTDCH:
+  0559'   E5                            PUSH    H
+  055A'   11 0858'                      LXI     D,CSIPFX
+  055D'   CD 00B2'                      CALL    OUTSTR
+  0560'   E1                            POP     H
+  0561'   CD 04F3'                      CALL    OUTN16
+  0564'   3E 50                         MVI     A,'P'
+  0566'   C3 00AE'                      JMP     OUTCHR
+                                
+                                ;------------------------------------------------------------
+                                ; OUTINSLN - insert a blank line at the cursor row (ESC[L]).
+                                ; Sets the scroll region to the edit area so the status row is protected.
+                                ;------------------------------------------------------------
+  0569'                         OUTINSLN:
+  0569'   3A 0BBE'                      LDA     NEDIT
+  056C'   CD 0586'                      CALL    OUTSRGN
+  056F'   3E 0C                         MVI     A,BD_CSROW
+  0571'   CD 0000*                      CALL    BDFLD
+  0574'   7E                            MOV     A,M
+  0575'   C6 01                         ADI     1
+  0577'   57                            MOV     D,A
+  0578'   1E 01                         MVI     E,1
+  057A'   CD 00D9'                      CALL    GOTOXY
+  057D'   11 0879'                      LXI     D,ILSTR
+  0580'   CD 00B2'                      CALL    OUTSTR
+  0583'   C3 05A0'                      JMP     OUTSRGF
+                                
+	MACRO-80 3.44	09-Dec-81	PAGE	1-23
+
+
+                                ;------------------------------------------------------------
+                                ; OUTSRGN - set scroll region to rows 1..A (ESC [ 1 ; A r).
+                                ;------------------------------------------------------------
+  0586'                         OUTSRGN:
+  0586'   F5                            PUSH    PSW
+  0587'   11 0858'                      LXI     D,CSIPFX        ; "ESC["
+  058A'   CD 00B2'                      CALL    OUTSTR
+  058D'   3E 31                         MVI     A,'1'
+  058F'   CD 00AE'                      CALL    OUTCHR
+  0592'   3E 3B                         MVI     A,';'
+  0594'   CD 00AE'                      CALL    OUTCHR
+  0597'   F1                            POP     PSW
+  0598'   CD 00BE'                      CALL    OUTNUM8
+  059B'   3E 72                         MVI     A,'r'
+  059D'   C3 00AE'                      JMP     OUTCHR
+                                
+                                ; OUTSRGF - reset the scroll region to the full physical screen (ESC[r).  Used
+                                ; to RESTORE after a line primitive: unlike ESC[1;NROWS r it never clamps a
+                                ; terminal taller than NROWS, so the region is full-screen in steady state
+                                ; (and a crash/improper exit between operations leaves it unclamped).
+  05A0'                         OUTSRGF:
+  05A0'   11 05A6'                      LXI     D,SRGFST
+  05A3'   C3 00B2'                      JMP     OUTSTR
+  05A6'   1B 5B 72 00           SRGFST: DB      ESC,'[','r',NUL
+                                
+                                ;------------------------------------------------------------
+                                ; OUTDELLN - delete the line at the cursor row (ESC[M], scroll up).
+                                ; Sets the scroll region to the edit area so the status row is protected.
+                                ;------------------------------------------------------------
+  05AA'                         OUTDELLN:
+  05AA'   3A 0BBE'                      LDA     NEDIT
+  05AD'   CD 0586'                      CALL    OUTSRGN
+  05B0'   3E 0C                         MVI     A,BD_CSROW
+  05B2'   CD 0000*                      CALL    BDFLD
+  05B5'   7E                            MOV     A,M
+  05B6'   C6 01                         ADI     1
+  05B8'   57                            MOV     D,A
+  05B9'   1E 01                         MVI     E,1
+  05BB'   CD 00D9'                      CALL    GOTOXY
+  05BE'   11 087D'                      LXI     D,DLSTR
+  05C1'   CD 00B2'                      CALL    OUTSTR
+  05C4'   C3 05A0'                      JMP     OUTSRGF
+                                
+                                ;------------------------------------------------------------
+                                ; SCRLUPN - the viewport scrolled UP by A lines (TOPLN decreased by A: ^B, k, ^U
+                                ; or a backward page).  Rolls the screen DOWN one line at a time, A times: each
+                                ; step issues a Reverse Index (RI = ESC M) at the top edit row -- the terminal
+                                ; scrolls the region down one line natively -- and draws the new top line into
+                                ; row 1.  The new top lines come in REVERSE file order; rather than re-seat the
+                                ; reader from the top each step, a line pointer (VPLINE) is walked backward one
+                                ; line per step via VRDPREV, so this is a single O(screen) pass like SCRLDNN.
+                                ; A in 1..NEDIT.  Normal mode only.
+                                ;------------------------------------------------------------
+  05C7'                         SCRLUPN:
+  05C7'   32 0BB9'                      STA     SCRNN           ; N = lines to roll
+  05CA'   3A 0BBE'                      LDA     NEDIT
+	MACRO-80 3.44	09-Dec-81	PAGE	1-24
+
+
+  05CD'   CD 0586'                      CALL    OUTSRGN         ; scroll region = edit rows (protect status row)
+  05D0'   11 086B'                      LXI     D,HIDSTR        ; hide the cursor: no visible hop during the roll
+  05D3'   CD 00B2'                      CALL    OUTSTR
+  05D6'   CD 01DD'                      CALL    VRD_INIT        ; reader at the top-of-screen line (once)
+  05D9'   3A 0BB9'                      LDA     SCRNN           ; skip N-1 lines to the highest newly-exposed line
+  05DC'   3D                            DCR     A
+  05DD'   4F                            MOV     C,A
+  05DE'                         SUP_SK:
+  05DE'   79                            MOV     A,C
+  05DF'   B7                            ORA     A
+  05E0'   CA 05EA'                      JZ      SUP_S0
+  05E3'   CD 06ED'                      CALL    VRDLINE
+  05E6'   0D                            DCR     C
+  05E7'   C3 05DE'                      JMP     SUP_SK
+  05EA'                         SUP_S0:
+  05EA'   2A 0ED6'                      LHLD    VPTR
+  05ED'   22 0EE0'                      SHLD    VPLINE          ; VPLINE = start of the first line to draw
+  05F0'   3A 0BB9'                      LDA     SCRNN
+  05F3'   3D                            DCR     A
+  05F4'   32 0BB9'                      STA     SCRNN           ; N-1 steps remain after the first draw
+  05F7'                         SUP_LP:
+  05F7'   16 01                         MVI     D,1             ; top edit row
+  05F9'   1E 01                         MVI     E,1
+  05FB'   CD 00D9'                      CALL    GOTOXY
+  05FE'   3E 1B                         MVI     A,ESC           ; RI (ESC M) at the region top: scrolls down 1
+  0600'   CD 00AE'                      CALL    OUTCHR
+  0603'   3E 4D                         MVI     A,'M'
+  0605'   CD 00AE'                      CALL    OUTCHR
+  0608'   2A 0EE0'                      LHLD    VPLINE          ; seat the reader at the line for row 1
+  060B'   22 0ED6'                      SHLD    VPTR
+  060E'   3E 01                         MVI     A,1
+  0610'   32 0BBA'                      STA     SDRROW
+  0613'   CD 068F'                      CALL    DRAW1R          ; draw the new top line into row 1
+  0616'   3A 0BB9'                      LDA     SCRNN
+  0619'   B7                            ORA     A
+  061A'   CA 062D'                      JZ      SUP_DONE
+  061D'   3D                            DCR     A
+  061E'   32 0BB9'                      STA     SCRNN
+  0621'   2A 0EE0'                      LHLD    VPLINE          ; walk back one line for the next row 1
+  0624'   CD 06C3'                      CALL    VRDPREV
+  0627'   22 0EE0'                      SHLD    VPLINE
+  062A'   C3 05F7'                      JMP     SUP_LP
+  062D'                         SUP_DONE:
+  062D'   11 0872'                      LXI     D,SHWSTR        ; restore the cursor
+  0630'   CD 00B2'                      CALL    OUTSTR
+  0633'   C3 05A0'                      JMP     OUTSRGF         ; restore full-screen region (tail)
+                                
+                                ;------------------------------------------------------------
+                                ; SCRLDNN - the viewport scrolled DOWN by A lines (TOPLN increased by A: ^F, j,
+                                ; ^D or a forward page).  Rolls the screen UP one line at a time, A times: each
+                                ; step issues a Delete-Line (DL = ESC[M) at the region TOP -- the terminal scrolls the
+                                ; region up one line natively -- and draws the next newly-exposed line into row
+                                ; NEDIT.  One forward reader pass (O(screen)).  A in 1..NEDIT.  Normal mode only.
+                                ;------------------------------------------------------------
+  0636'                         SCRLDNN:
+  0636'   32 0BB9'                      STA     SCRNN           ; N = lines to roll
+	MACRO-80 3.44	09-Dec-81	PAGE	1-25
+
+
+  0639'   3A 0BBE'                      LDA     NEDIT
+  063C'   CD 0586'                      CALL    OUTSRGN
+  063F'   11 086B'                      LXI     D,HIDSTR        ; hide the cursor: no visible hop during the roll
+  0642'   CD 00B2'                      CALL    OUTSTR
+  0645'   CD 01DD'                      CALL    VRD_INIT        ; reader at the top-of-screen line
+  0648'   3A 0BBE'                      LDA     NEDIT           ; skip NEDIT-N to the first newly-exposed line
+  064B'   47                            MOV     B,A
+  064C'   3A 0BB9'                      LDA     SCRNN
+  064F'   4F                            MOV     C,A
+  0650'   78                            MOV     A,B
+  0651'   91                            SUB     C
+  0652'   4F                            MOV     C,A             ; C = NEDIT - N
+  0653'                         SDN_SK:
+  0653'   79                            MOV     A,C
+  0654'   B7                            ORA     A
+  0655'   CA 065F'                      JZ      SDN_LP
+  0658'   CD 06ED'                      CALL    VRDLINE
+  065B'   0D                            DCR     C
+  065C'   C3 0653'                      JMP     SDN_SK
+  065F'                         SDN_LP:
+  065F'   3A 0BB9'                      LDA     SCRNN
+  0662'   B7                            ORA     A
+  0663'   CA 0686'                      JZ      SDN_DONE
+  0666'   16 01                         MVI     D,1             ; region TOP row
+  0668'   1E 01                         MVI     E,1
+  066A'   CD 00D9'                      CALL    GOTOXY
+  066D'   11 087D'                      LXI     D,DLSTR         ; DL (ESC[M) at the top: region scrolls up 1.
+  0670'   CD 00B2'                      CALL    OUTSTR          ; Region-aware, unlike IND/LF which some serial
+                                                                ; terminals scroll full-screen -- eating status.
+  0673'   3A 0BBE'                      LDA     NEDIT
+  0676'   32 0BBA'                      STA     SDRROW          ; draw the next exposed line at the bottom row
+  0679'   CD 068F'                      CALL    DRAW1R
+  067C'   3A 0BB9'                      LDA     SCRNN
+  067F'   3D                            DCR     A
+  0680'   32 0BB9'                      STA     SCRNN
+  0683'   C3 065F'                      JMP     SDN_LP
+  0686'                         SDN_DONE:
+  0686'   11 0872'                      LXI     D,SHWSTR        ; restore the cursor
+  0689'   CD 00B2'                      CALL    OUTSTR
+  068C'   C3 05A0'                      JMP     OUTSRGF
+                                
+                                ;------------------------------------------------------------
+                                ; DRAW1R - draw the virtual reader's CURRENT line at terminal row SDRROW (erase
+                                ; the row first; a row past EOF shows '~' unless it is the cursor's row).
+                                ; Advances the reader past the drawn line.  Factored out of the old SDROWS so
+                                ; the scroll rollers share one line-painter.  Clobbers A,B,C,D,E,H,L.
+                                ;------------------------------------------------------------
+  068F'                         DRAW1R:
+  068F'   CD 06ED'                      CALL    VRDLINE         ; B = char count, A = 1 if EOF (no LF)
+  0692'   F5                            PUSH    PSW
+  0693'   C5                            PUSH    B
+  0694'   3A 0BBA'                      LDA     SDRROW
+  0697'   57                            MOV     D,A
+  0698'   1E 01                         MVI     E,1
+  069A'   CD 00D9'                      CALL    GOTOXY
+  069D'   11 0867'                      LXI     D,KLSTR
+	MACRO-80 3.44	09-Dec-81	PAGE	1-26
+
+
+  06A0'   CD 00B2'                      CALL    OUTSTR
+  06A3'   C1                            POP     B
+  06A4'   F1                            POP     PSW
+  06A5'   B7                            ORA     A
+  06A6'   CA 06C0'                      JZ      D1R_TEXT        ; not EOF -> draw it (blank if count 0)
+  06A9'   78                            MOV     A,B
+  06AA'   B7                            ORA     A
+  06AB'   C2 06C0'                      JNZ     D1R_TEXT        ; EOF but content present (last line) -> draw it
+  06AE'   3A 0BBA'                      LDA     SDRROW          ; past EOF: tilde unless this is the cursor row
+  06B1'   57                            MOV     D,A
+  06B2'   3E 0C                         MVI     A,BD_CSROW
+  06B4'   CD 0000*                      CALL    BDFLD
+  06B7'   7E                            MOV     A,M
+  06B8'   3C                            INR     A
+  06B9'   BA                            CMP     D
+  06BA'   C8                            RZ                      ; cursor row -> leave blank
+  06BB'   3E 7E                         MVI     A,'~'
+  06BD'   C3 00AE'                      JMP     OUTCHR
+  06C0'                         D1R_TEXT:
+  06C0'   C3 0489'                      JMP     SCROUTLN
+                                
+                                ;------------------------------------------------------------
+                                ; VRDPREV - HL = the start of a line in R1 (the resident text before the gap,
+                                ; where SCRLUPN's redrawn lines all live).  Return HL = the start of the
+                                ; PREVIOUS line: scan back from two bytes before HL for the LF that terminates
+                                ; the line before it (previous start = that LF + 1), or VRBASE if there is none
+                                ; (the previous line is the first line of the buffer).  Clobbers A,D,E.
+                                ;------------------------------------------------------------
+  06C3'                         VRDPREV:
+  06C3'   EB                            XCHG                    ; DE = current line start P
+  06C4'   2A 0ED4'                      LHLD    VRBASE
+  06C7'   7B                            MOV     A,E             ; if P == VRBASE there is no previous line
+  06C8'   BD                            CMP     L
+  06C9'   C2 06CF'                      JNZ     VPV_GO
+  06CC'   7A                            MOV     A,D
+  06CD'   BC                            CMP     H
+  06CE'   C8                            RZ                      ; HL already = VRBASE -> return it
+  06CF'                         VPV_GO:
+  06CF'   EB                            XCHG                    ; HL = P, DE = VRBASE (lower bound)
+  06D0'   2B                            DCX     H               ; P-1 = LF terminating the previous line
+  06D1'   2B                            DCX     H               ; P-2 = scan below that LF
+  06D2'                         VPV_LP:
+  06D2'   7C                            MOV     A,H             ; HL < VRBASE?  -> previous line is the first line
+  06D3'   BA                            CMP     D
+  06D4'   DA 06EB'                      JC      VPV_BASE
+  06D7'   C2 06DF'                      JNZ     VPV_RD
+  06DA'   7D                            MOV     A,L
+  06DB'   BB                            CMP     E
+  06DC'   DA 06EB'                      JC      VPV_BASE
+  06DF'                         VPV_RD:
+  06DF'   7E                            MOV     A,M
+  06E0'   FE 0A                         CPI     LF
+  06E2'   CA 06E9'                      JZ      VPV_HIT
+  06E5'   2B                            DCX     H
+  06E6'   C3 06D2'                      JMP     VPV_LP
+  06E9'                         VPV_HIT:
+	MACRO-80 3.44	09-Dec-81	PAGE	1-27
+
+
+  06E9'   23                            INX     H               ; LF + 1 = previous line start
+  06EA'   C9                            RET
+  06EB'                         VPV_BASE:
+  06EB'   EB                            XCHG                    ; HL = VRBASE
+  06EC'   C9                            RET
+                                
+                                ;------------------------------------------------------------
+                                ; VRDLINE - read the current virtual-reader line into LINEBUF.  Exit: B = char
+                                ; count (a CR immediately before the terminating LF is dropped, per verbatim
+                                ; storage); A = 1 if the line ended at EOF (no LF), else 0.  Advances VRD past
+                                ; the LF.  Plain text (no highlight).
+                                ;------------------------------------------------------------
+  06ED'                         VRDLINE:
+  06ED'   21 0CD1'                      LXI     H,LINEBUF
+  06F0'   22 0EDE'                      SHLD    VRWP
+  06F3'   06 00                         MVI     B,0
+  06F5'                         VRDL_LP:
+  06F5'   78                            MOV     A,B
+  06F6'   FE FF                         CPI     MAXCOLS
+  06F8'   D2 0714'                      JNC     VRDL_FULL
+  06FB'   CD 0253'                      CALL    VRD_NEXT
+  06FE'   FE FF                         CPI     0FFH
+  0700'   CA 0733'                      JZ      VRDL_EOF
+  0703'   FE 0A                         CPI     LF
+  0705'   CA 0721'                      JZ      VRDL_END
+  0708'   2A 0EDE'                      LHLD    VRWP
+  070B'   77                            MOV     M,A
+  070C'   23                            INX     H
+  070D'   22 0EDE'                      SHLD    VRWP
+  0710'   04                            INR     B
+  0711'   C3 06F5'                      JMP     VRDL_LP
+  0714'                         VRDL_FULL:                      ; line longer than the buffer: consume to LF/EOF
+  0714'   CD 0253'                      CALL    VRD_NEXT
+  0717'   FE FF                         CPI     0FFH
+  0719'   CA 0733'                      JZ      VRDL_EOF
+  071C'   FE 0A                         CPI     LF
+  071E'   C2 0714'                      JNZ     VRDL_FULL
+  0721'                         VRDL_END:                       ; ended with LF: drop a CR just before it
+  0721'   78                            MOV     A,B
+  0722'   B7                            ORA     A
+  0723'   CA 0731'                      JZ      VRDL_OK
+  0726'   2A 0EDE'                      LHLD    VRWP
+  0729'   2B                            DCX     H
+  072A'   7E                            MOV     A,M
+  072B'   FE 0D                         CPI     CR
+  072D'   C2 0731'                      JNZ     VRDL_OK
+  0730'   05                            DCR     B
+  0731'                         VRDL_OK:
+  0731'   AF                            XRA     A               ; not EOF
+  0732'   C9                            RET
+  0733'                         VRDL_EOF:
+  0733'   3E 01                         MVI     A,1             ; ended at EOF (no LF)
+  0735'   C9                            RET
+                                
+                                ;------------------------------------------------------------
+                                ; OUTBOTLN - redraw the BOTTOM edit row (screen row NEDIT).  Used after a
+	MACRO-80 3.44	09-Dec-81	PAGE	1-28
+
+
+                                ; delete-line (dd / J) scrolls a fresh line into view at the bottom.  Walks the
+                                ; virtual reader from the top of the screen to the last row -- O(screen).  Rows
+                                ; beyond EOF show '~'.  (Not used in visual mode, so no highlight.)
+                                ;------------------------------------------------------------
+  0736'                         OUTBOTLN:
+  0736'   CD 01DD'                      CALL    VRD_INIT        ; VPTR = top-of-screen line
+  0739'   3A 0BC0'                      LDA     NEDITM          ; skip NEDIT-1 lines to reach the bottom row
+  073C'   4F                            MOV     C,A
+  073D'                         OBL_SK:
+  073D'   79                            MOV     A,C
+  073E'   B7                            ORA     A
+  073F'   CA 074D'                      JZ      OBL_DRAW
+  0742'   CD 06ED'                      CALL    VRDLINE
+  0745'   B7                            ORA     A
+  0746'   C2 0782'                      JNZ     OBL_TILDE       ; ran out of lines -> bottom row is past EOF
+  0749'   0D                            DCR     C
+  074A'   C3 073D'                      JMP     OBL_SK
+  074D'                         OBL_DRAW:
+  074D'   CD 06ED'                      CALL    VRDLINE         ; read the bottom line (B = count, A = EOF flag)
+  0750'   F5                            PUSH    PSW             ; save EOF flag
+  0751'   C5                            PUSH    B               ; save the char count (GOTOXY/OUTSTR clobber B)
+  0752'   3A 0BBE'                      LDA     NEDIT           ; position at the bottom edit row, erase it
+  0755'   57                            MOV     D,A
+  0756'   1E 01                         MVI     E,1
+  0758'   CD 00D9'                      CALL    GOTOXY
+  075B'   11 0867'                      LXI     D,KLSTR
+  075E'   CD 00B2'                      CALL    OUTSTR
+  0761'   C1                            POP     B               ; restore the char count
+  0762'   F1                            POP     PSW             ; restore EOF flag
+  0763'   B7                            ORA     A
+  0764'   CA 076F'                      JZ      OBL_OUT         ; normal line -> draw it
+  0767'   78                            MOV     A,B             ; EOF line: content -> draw it (last line, no NL)
+  0768'   B7                            ORA     A
+  0769'   C2 076F'                      JNZ     OBL_OUT
+  076C'   C3 0772'                      JMP     OBL_TIL         ; EOF with no content -> '~' (row already erased)
+  076F'                         OBL_OUT:
+  076F'   C3 0489'                      JMP     SCROUTLN
+                                ;------------------------------------------------------------
+                                ; OBL_TIL - the (already erased) bottom row is past EOF: draw '~', but leave it
+                                ; blank if it is the cursor's own row -- matching SCRDRAW's SDNO_VIS rule.
+                                ;------------------------------------------------------------
+  0772'                         OBL_TIL:
+  0772'   3E 0C                         MVI     A,BD_CSROW
+  0774'   CD 0000*                      CALL    BDFLD
+  0777'   46                            MOV     B,M             ; B = CSROW (0-based)
+  0778'   3A 0BC0'                      LDA     NEDITM          ; bottom edit row index (0-based)
+  077B'   B8                            CMP     B
+  077C'   C8                            RZ                      ; cursor on the bottom row -> leave blank
+  077D'   3E 7E                         MVI     A,'~'
+  077F'   C3 00AE'                      JMP     OUTCHR
+  0782'                         OBL_TILDE:                      ; bottom row beyond EOF -> '~' (or blank if cursor)
+  0782'   3A 0BBE'                      LDA     NEDIT
+  0785'   57                            MOV     D,A
+  0786'   1E 01                         MVI     E,1
+  0788'   CD 00D9'                      CALL    GOTOXY
+  078B'   11 0867'                      LXI     D,KLSTR
+	MACRO-80 3.44	09-Dec-81	PAGE	1-29
+
+
+  078E'   CD 00B2'                      CALL    OUTSTR
+  0791'   C3 0772'                      JMP     OBL_TIL
+                                
+                                ;------------------------------------------------------------
+                                ; OUTDLBL - delete the screen line just BELOW the cursor (ESC[M at the cursor
+                                ; row + 1), scrolling the rows under it up.  Used by J (the joined-away line
+                                ; disappears).  Scroll region protects the status row.
+                                ;------------------------------------------------------------
+  0794'                         OUTDLBL:
+  0794'   3A 0BBE'                      LDA     NEDIT
+  0797'   CD 0586'                      CALL    OUTSRGN
+  079A'   3E 0C                         MVI     A,BD_CSROW
+  079C'   CD 0000*                      CALL    BDFLD
+  079F'   7E                            MOV     A,M
+  07A0'   C6 02                         ADI     2               ; CSROW(0-based)+2 = 1-based row below the cursor
+  07A2'   57                            MOV     D,A
+  07A3'   1E 01                         MVI     E,1
+  07A5'   CD 00D9'                      CALL    GOTOXY
+  07A8'   11 087D'                      LXI     D,DLSTR
+  07AB'   CD 00B2'                      CALL    OUTSTR
+  07AE'   C3 05A0'                      JMP     OUTSRGF
+                                
+                                ;------------------------------------------------------------
+                                ; STSTART - show the vi-style startup banner on the status row.
+                                ; With a file:  "NAME.EXT" [readonly]   (no counts: lazy load -- D4)
+                                ; No file:      VIEDIT 1.0 Copyright (C) ...
+                                ;------------------------------------------------------------
+  07B1'                         STSTART:
+  07B1'   3A 0BBF'                      LDA     NSTAT
+  07B4'   57                            MOV     D,A
+  07B5'   1E 01                         MVI     E,1
+  07B7'   CD 00D9'                      CALL    GOTOXY
+  07BA'   11 0867'                      LXI     D,KLSTR
+  07BD'   CD 00B2'                      CALL    OUTSTR
+  07C0'   3E 17                         MVI     A,BD_FNAME+1
+  07C2'   CD 0000*                      CALL    BDFLD
+  07C5'   7E                            MOV     A,M
+  07C6'   FE 20                         CPI     ' '
+  07C8'   CA 07F4'                      JZ      STS_NOF
+  07CB'   B7                            ORA     A
+  07CC'   CA 07F4'                      JZ      STS_NOF
+  07CF'   3E 22                         MVI     A,'"'
+  07D1'   CD 00AE'                      CALL    OUTCHR
+  07D4'   CD 07FA'                      CALL    STS_NAM
+  07D7'   3E 22                         MVI     A,'"'
+  07D9'   CD 00AE'                      CALL    OUTCHR
+  07DC'   3E 20                         MVI     A,' '
+  07DE'   CD 00AE'                      CALL    OUTCHR
+  07E1'   3A 0BBB'                      LDA     RDONLY
+  07E4'   B7                            ORA     A
+  07E5'   CA 07EE'                      JZ      STS_HINT
+  07E8'   11 088B'                      LXI     D,STRRO
+  07EB'   CD 00B2'                      CALL    OUTSTR
+  07EE'                         STS_HINT:
+  07EE'   11 08CC'                      LXI     D,HLPHINT
+  07F1'   C3 00B2'                      JMP     OUTSTR
+	MACRO-80 3.44	09-Dec-81	PAGE	1-30
+
+
+  07F4'                         STS_NOF:
+  07F4'   11 0897'                      LXI     D,COPYR
+  07F7'   C3 00B2'                      JMP     OUTSTR
+                                
+                                ;--- STS_NAM - print the filename as NAME.EXT (space-trimmed) ---
+  07FA'                         STS_NAM:
+  07FA'   3E 17                         MVI     A,BD_FNAME+1
+  07FC'   CD 0000*                      CALL    BDFLD
+  07FF'   06 08                         MVI     B,8
+  0801'                         STN_L:
+  0801'   7E                            MOV     A,M
+  0802'   FE 20                         CPI     ' '
+  0804'   CA 0813'                      JZ      STN_E
+  0807'   C5                            PUSH    B
+  0808'   E5                            PUSH    H
+  0809'   CD 00AE'                      CALL    OUTCHR
+  080C'   E1                            POP     H
+  080D'   C1                            POP     B
+  080E'   23                            INX     H
+  080F'   05                            DCR     B
+  0810'   C2 0801'                      JNZ     STN_L
+  0813'                         STN_E:
+  0813'   3E 1F                         MVI     A,BD_FNAME+9
+  0815'   CD 0000*                      CALL    BDFLD
+  0818'   7E                            MOV     A,M
+  0819'   FE 20                         CPI     ' '
+  081B'   C8                            RZ
+  081C'   E5                            PUSH    H
+  081D'   3E 2E                         MVI     A,'.'
+  081F'   CD 00AE'                      CALL    OUTCHR
+  0822'   E1                            POP     H
+  0823'   06 03                         MVI     B,3
+  0825'                         STE_L:
+  0825'   7E                            MOV     A,M
+  0826'   FE 20                         CPI     ' '
+  0828'   C8                            RZ
+  0829'   C5                            PUSH    B
+  082A'   E5                            PUSH    H
+  082B'   CD 00AE'                      CALL    OUTCHR
+  082E'   E1                            POP     H
+  082F'   C1                            POP     B
+  0830'   23                            INX     H
+  0831'   05                            DCR     B
+  0832'   C2 0825'                      JNZ     STE_L
+  0835'   C9                            RET
+                                
+                                ;------------------------------------------------------------
+                                ; HELPSC - paint a full-screen command summary, wait for any key, then
+                                ; request a full redraw (DIRTY) so the editor screen is restored by the
+                                ; main loop's SCRDRAW.  Triggered by normal-mode K and ex :h / :help.
+                                ;------------------------------------------------------------
+  0836'                         HELPSC:
+  0836'   11 086B'                      LXI     D,HIDSTR        ; hide the cursor while the overlay is up
+  0839'   CD 00B2'                      CALL    OUTSTR
+  083C'   11 085B'                      LXI     D,CLSSTR        ; clear screen
+  083F'   CD 00B2'                      CALL    OUTSTR
+	MACRO-80 3.44	09-Dec-81	PAGE	1-31
+
+
+  0842'   16 01                         MVI     D,1             ; home (row 1, col 1)
+  0844'   1E 01                         MVI     E,1
+  0846'   CD 00D9'                      CALL    GOTOXY
+  0849'   11 08DD'                      LXI     D,HELPTX        ; CR,LF-separated summary, NUL-terminated
+  084C'   CD 00B2'                      CALL    OUTSTR
+  084F'   CD 0008'                      CALL    BCONIN          ; any key dismisses (keystroke consumed)
+  0852'   3E 01                         MVI     A,1
+  0854'   32 0BB6'                      STA     DIRTY           ; main loop repaints the editor
+  0857'   C9                            RET
+                                
+  0858'                                 CSEG
+                                
+                                ; VT100 escape strings
+  0858'   1B 5B 00              CSIPFX: DB      ESC,'[',0
+  085B'   1B 5B 32 4A           CLSSTR: DB      ESC,'[','2','J',0
+  085F'   00                    
+  0860'   1B 5B 48 00           HOMSTR: DB      ESC,'[','H',0
+  0864'   0D 0A 00              CRLFST: DB      CR,LF,0
+  0867'   1B 5B 4B 00           KLSTR:  DB      ESC,'[','K',0
+  086B'   1B 5B 3F 32           HIDSTR: DB      ESC,'[','?','2','5','l',0
+  086F'   35 6C 00              
+  0872'   1B 5B 3F 32           SHWSTR: DB      ESC,'[','?','2','5','h',0
+  0876'   35 68 00              
+  0879'   1B 5B 4C 00           ILSTR:  DB      ESC,'[','L',0
+  087D'   1B 5B 4D 00           DLSTR:  DB      ESC,'[','M',0
+  0881'   5B 4E 6F 20           NOFNSTR:DB      '[No File]',0
+  0885'   46 69 6C 65           
+  0889'   5D 00                 
+  088B'   5B 72 65 61           STRRO:  DB      '[readonly] ',0
+  088F'   64 6F 6E 6C           
+  0893'   79 5D 20 00           
+  0897'   56 49 45 44           COPYR:  DB      'VIEDIT 1.0 Copyright (C) 2026 Deltec Enterprises LLC',0
+  089B'   49 54 20 31           
+  089F'   2E 30 20 43           
+  08A3'   6F 70 79 72           
+  08A7'   69 67 68 74           
+  08AB'   20 28 43 29           
+  08AF'   20 32 30 32           
+  08B3'   36 20 44 65           
+  08B7'   6C 74 65 63           
+  08BB'   20 45 6E 74           
+  08BF'   65 72 70 72           
+  08C3'   69 73 65 73           
+  08C7'   20 4C 4C 43           
+  08CB'   00                    
+  08CC'   50 72 65 73           HLPHINT:DB      'Press K for help',0
+  08D0'   73 20 4B 20           
+  08D4'   66 6F 72 20           
+  08D8'   68 65 6C 70           
+  08DC'   00                    
+                                
+                                ; Help overlay text -- each line ends CR,LF; whole block NUL-terminated.
+                                ; Kept to <= 16 rows / <= 62 cols so it fits the smallest screen (24x80).
+  08DD'                         HELPTX:
+  08DD'   56 49 45 44                   DB      'VIEDIT 1.0 - Command Summary      (press any key to return)',CR,LF
+  08E1'   49 54 20 31           
+	MACRO-80 3.44	09-Dec-81	PAGE	1-32
+
+
+  08E5'   2E 30 20 2D           
+  08E9'   20 43 6F 6D           
+  08ED'   6D 61 6E 64           
+  08F1'   20 53 75 6D           
+  08F5'   6D 61 72 79           
+  08F9'   20 20 20 20           
+  08FD'   20 20 28 70           
+  0901'   72 65 73 73           
+  0905'   20 61 6E 79           
+  0909'   20 6B 65 79           
+  090D'   20 74 6F 20           
+  0911'   72 65 74 75           
+  0915'   72 6E 29 0D           
+  0919'   0A                    
+  091A'   0D 0A                         DB      CR,LF
+  091C'   4D 4F 56 45                   DB      'MOVE  h j k l move   0 $ line ends   w b e word   W B E WORD',CR,LF
+  0920'   20 20 68 20           
+  0924'   6A 20 6B 20           
+  0928'   6C 20 6D 6F           
+  092C'   76 65 20 20           
+  0930'   20 30 20 24           
+  0934'   20 6C 69 6E           
+  0938'   65 20 65 6E           
+  093C'   64 73 20 20           
+  0940'   20 77 20 62           
+  0944'   20 65 20 77           
+  0948'   6F 72 64 20           
+  094C'   20 20 57 20           
+  0950'   42 20 45 20           
+  0954'   57 4F 52 44           
+  0958'   0D 0A                 
+  095A'   20 20 20 20                   DB      '      f F t T find   ; , repeat      gg G top/bot   nG line n',CR,LF
+  095E'   20 20 66 20           
+  0962'   46 20 74 20           
+  0966'   54 20 66 69           
+  096A'   6E 64 20 20           
+  096E'   20 3B 20 2C           
+  0972'   20 72 65 70           
+  0976'   65 61 74 20           
+  097A'   20 20 20 20           
+  097E'   20 67 67 20           
+  0982'   47 20 74 6F           
+  0986'   70 2F 62 6F           
+  098A'   74 20 20 20           
+  098E'   6E 47 20 6C           
+  0992'   69 6E 65 20           
+  0996'   6E 0D 0A              
+  0999'   20 20 20 20                   DB      '      ^F ^B page     ^D ^U half      %  match bracket',CR,LF
+  099D'   20 20 5E 46           
+  09A1'   20 5E 42 20           
+  09A5'   70 61 67 65           
+  09A9'   20 20 20 20           
+  09AD'   20 5E 44 20           
+  09B1'   5E 55 20 68           
+  09B5'   61 6C 66 20           
+  09B9'   20 20 20 20           
+	MACRO-80 3.44	09-Dec-81	PAGE	1-33
+
+
+  09BD'   20 25 20 20           
+  09C1'   6D 61 74 63           
+  09C5'   68 20 62 72           
+  09C9'   61 63 6B 65           
+  09CD'   74 0D 0A              
+  09D0'   0D 0A                         DB      CR,LF
+  09D2'   45 44 49 54                   DB      'EDIT  i a I A insert    o O open line     R replace mode',CR,LF
+  09D6'   20 20 69 20           
+  09DA'   61 20 49 20           
+  09DE'   41 20 69 6E           
+  09E2'   73 65 72 74           
+  09E6'   20 20 20 20           
+  09EA'   6F 20 4F 20           
+  09EE'   6F 70 65 6E           
+  09F2'   20 6C 69 6E           
+  09F6'   65 20 20 20           
+  09FA'   20 20 52 20           
+  09FE'   72 65 70 6C           
+  0A02'   61 63 65 20           
+  0A06'   6D 6F 64 65           
+  0A0A'   0D 0A                 
+  0A0C'   20 20 20 20                   DB      '      x del char   r{c} repl char   ~ case   J join lines',CR,LF
+  0A10'   20 20 78 20           
+  0A14'   64 65 6C 20           
+  0A18'   63 68 61 72           
+  0A1C'   20 20 20 72           
+  0A20'   7B 63 7D 20           
+  0A24'   72 65 70 6C           
+  0A28'   20 63 68 61           
+  0A2C'   72 20 20 20           
+  0A30'   7E 20 63 61           
+  0A34'   73 65 20 20           
+  0A38'   20 4A 20 6A           
+  0A3C'   6F 69 6E 20           
+  0A40'   6C 69 6E 65           
+  0A44'   73 0D 0A              
+  0A47'   20 20 20 20                   DB      '      d c y op+motion   dd yy cc line   D C S s line edits',CR,LF
+  0A4B'   20 20 64 20           
+  0A4F'   63 20 79 20           
+  0A53'   6F 70 2B 6D           
+  0A57'   6F 74 69 6F           
+  0A5B'   6E 20 20 20           
+  0A5F'   64 64 20 79           
+  0A63'   79 20 63 63           
+  0A67'   20 6C 69 6E           
+  0A6B'   65 20 20 20           
+  0A6F'   44 20 43 20           
+  0A73'   53 20 73 20           
+  0A77'   6C 69 6E 65           
+  0A7B'   20 65 64 69           
+  0A7F'   74 73 0D 0A           
+  0A83'   20 20 20 20                   DB      '      p P put   u undo   . repeat',CR,LF
+  0A87'   20 20 70 20           
+  0A8B'   50 20 70 75           
+  0A8F'   74 20 20 20           
+  0A93'   75 20 75 6E           
+	MACRO-80 3.44	09-Dec-81	PAGE	1-34
+
+
+  0A97'   64 6F 20 20           
+  0A9B'   20 2E 20 72           
+  0A9F'   65 70 65 61           
+  0AA3'   74 0D 0A              
+  0AA6'   0D 0A                         DB      CR,LF
+  0AA8'   46 49 4E 44                   DB      'FIND  / ? search   n N next/prev',CR,LF
+  0AAC'   20 20 2F 20           
+  0AB0'   3F 20 73 65           
+  0AB4'   61 72 63 68           
+  0AB8'   20 20 20 6E           
+  0ABC'   20 4E 20 6E           
+  0AC0'   65 78 74 2F           
+  0AC4'   70 72 65 76           
+  0AC8'   0D 0A                 
+  0ACA'   0D 0A                         DB      CR,LF
+  0ACC'   4D 41 52 4B                   DB      'MARK  m{a-z} set   `{a-z} exact jump   ''{a-z} line jump',CR,LF
+  0AD0'   20 20 6D 7B           
+  0AD4'   61 2D 7A 7D           
+  0AD8'   20 73 65 74           
+  0ADC'   20 20 20 60           
+  0AE0'   7B 61 2D 7A           
+  0AE4'   7D 20 65 78           
+  0AE8'   61 63 74 20           
+  0AEC'   6A 75 6D 70           
+  0AF0'   20 20 20 27           
+  0AF4'   7B 61 2D 7A           
+  0AF8'   7D 20 6C 69           
+  0AFC'   6E 65 20 6A           
+  0B00'   75 6D 70 0D           
+  0B04'   0A                    
+  0B05'   4D 49 53 43                   DB      'MISC  y''a d''a c''a mark range   ^G status   ^L redraw   K help',CR,LF
+  0B09'   20 20 79 27           
+  0B0D'   61 20 64 27           
+  0B11'   61 20 63 27           
+  0B15'   61 20 6D 61           
+  0B19'   72 6B 20 72           
+  0B1D'   61 6E 67 65           
+  0B21'   20 20 20 5E           
+  0B25'   47 20 73 74           
+  0B29'   61 74 75 73           
+  0B2D'   20 20 20 5E           
+  0B31'   4C 20 72 65           
+  0B35'   64 72 61 77           
+  0B39'   20 20 20 4B           
+  0B3D'   20 68 65 6C           
+  0B41'   70 0D 0A              
+  0B44'   0D 0A                         DB      CR,LF
+  0B46'   46 49 4C 45                   DB      'FILE  :w write  :w file save-as  :r file read  :e file edit',CR,LF
+  0B4A'   20 20 3A 77           
+  0B4E'   20 77 72 69           
+  0B52'   74 65 20 20           
+  0B56'   3A 77 20 66           
+  0B5A'   69 6C 65 20           
+  0B5E'   73 61 76 65           
+  0B62'   2D 61 73 20           
+  0B66'   20 3A 72 20           
+	MACRO-80 3.44	09-Dec-81	PAGE	1-35
+
+
+  0B6A'   66 69 6C 65           
+  0B6E'   20 72 65 61           
+  0B72'   64 20 20 3A           
+  0B76'   65 20 66 69           
+  0B7A'   6C 65 20 65           
+  0B7E'   64 69 74 0D           
+  0B82'   0A                    
+  0B83'   45 58 49 54                   DB      'EXIT  :q quit   :q! force   :wq :x ZZ write+quit',CR,LF
+  0B87'   20 20 3A 71           
+  0B8B'   20 71 75 69           
+  0B8F'   74 20 20 20           
+  0B93'   3A 71 21 20           
+  0B97'   66 6F 72 63           
+  0B9B'   65 20 20 20           
+  0B9F'   3A 77 71 20           
+  0BA3'   3A 78 20 5A           
+  0BA7'   5A 20 77 72           
+  0BAB'   69 74 65 2B           
+  0BAF'   71 75 69 74           
+  0BB3'   0D 0A                 
+  0BB5'   00                            DB      0
+                                
+                                ; Screen-engine state (owned here; PUBLIC)
+  0BB6'   00                    DIRTY:  DB      0               ; 1 = full redraw pending
+  0BB7'   00                    DRTLINE:DB      0               ; 1 = current-line redraw pending
+  0BB8'   00                    HSCROL: DB      0               ; viewport left column (byte offset)
+  0BB9'   00                    SCRNN:  DB      0               ; SCRLUPN/SCRLDNN: line count for this scroll
+  0BBA'   00                    SDRROW: DB      0               ; SDROWS: current terminal row being drawn
+  0BBB'   00                    RDONLY: DB      0               ; 1 = read-only file
+                                
+                                ; Runtime screen geometry (defaults match VI.INC; VI.MAC may resize).
+  0BBC'   18                    NROWS:  DB      SCRROWS         ; total rows
+  0BBD'   50                    NCOLS:  DB      SCRCOLS         ; visible columns
+  0BBE'   17                    NEDIT:  DB      EDITROW         ; edit-area rows
+  0BBF'   18                    NSTAT:  DB      STATROW         ; status row
+  0BC0'   16                    NEDITM: DB      EDITROW-1       ; NEDIT - 1
+  0BC1'   18                    NEDITP: DB      EDITROW+1       ; NEDIT + 1
+  0BC2'   4F                    NCOLSM: DB      SCRCOLS-1       ; NCOLS - 1
+  0BC3'   51                    NCOLSP: DB      SCRCOLS+1       ; NCOLS + 1
+                                
+  0BC4'   00                    STMSGF: DB      0               ; 1 = status message active (survive one INFOBAR)
+                                ; --- repeat (`.`) state ---
+  0080                          RECMAX  EQU     128
+  0BC5'   00                    REPACT: DB      0               ; 1 = replaying a recorded change
+  0BC6'   00                    CHGD:   DB      0               ; 1 = current command modified the buffer
+  0BC7'   00                    RECCH:  DB      0               ; BCONIN: char being recorded
+  0BC8'   0000                  RECPOS: DW      0               ; bytes recorded for the current command
+  0BCA'   0000                  RPLYLEN:DW      0               ; bytes in the committed last-change script
+  0BCC'   0000                  RPLYPOS:DW      0               ; replay read position
+  0BCE'                         RECBUF: DS      RECMAX          ; current command's keystrokes
+  0C4E'                         RPLYBUF:DS      RECMAX          ; committed last-change keystrokes
+  0CCE'   00                    SDROW:  DB      0               ; SCRDRAW: current draw row
+  0CCF'   00                    SDCNT:  DB      0               ; SCRDRAW: saved line byte count
+  0CD0'   00                    SDEOFL: DB      0               ; SCRDRAW: saved EOF flag
+                                
+  0CD1'                         LINEBUF: DS     MAXCOLS+1       ; raw line bytes (no tab expansion)
+	MACRO-80 3.44	09-Dec-81	PAGE	1-36
+
+
+  0DD1'                         DSPBUF:  DS     MAXCOLS+1       ; tab-expanded display cells (TABEXP output)
+  0ED1'   00                    FASTOP:  DB     0               ; SCRLNE: 0 none / 1 insert / 2 overwrite / 3 delete-N
+  0ED2'   00                    FASTCH:  DB     0               ; SCRLNE: the char to emit incrementally
+  0ED3'   00                    FASTN:   DB     0               ; SCRLNE: cell count for the delete fast path (FASTOP 3)
+                                
+                                ; Virtual reader state
+  0ED4'   0000                  VRBASE: DW      0
+  0ED6'   0000                  VPTR:   DW      0
+  0ED8'   0000                  VEND1:  DW      0
+  0EDA'   0000                  VRDGAP: DW      0
+  0EDC'   0000                  VEND2:  DW      0
+  0EDE'   0000                  VRWP:   DW      0
+  0EE0'   0000                  VPLINE: DW      0               ; SCRLUPN: backward-walk line start
+                                
+                                        END
+	MACRO-80 3.44	09-Dec-81	PAGE	S
+
+
+Macros:
+
+Symbols:
+0002 	ACT_CURDN       0004 	ACT_CURLT       0003 	ACT_CURRT       
+0001 	ACT_CURUP       000A 	ACT_DEL         000B 	ACT_ESC         
+0009 	ACT_INS         0006 	ACT_LINEN       0005 	ACT_LINST       
+000B 	ACT_MAX         0008 	ACT_PGDN        0007 	ACT_PGUP        
+0148'	AUS_DRT         014D'	AUS_OK          0131'	AUS_RT          
+011AI'	AUTOSCR         005E'	BCI_DONE        0062'	BCI_GO          
+002B'	BCI_REAL        0008I'	BCONIN          0000I'	BCONOUT         
+00A6I'	BCONST          0816*	BDFLD           0005 	BDOS            
+0002 	BD_BSIZE        0000 	BD_BSTAR        000D 	BD_CSCOL        
+000E 	BD_CSOFF        000C 	BD_CSROW        0016 	BD_FNAME        
+0004 	BD_GAPBG        0006 	BD_GAPEN        0014 	BD_MODIF        
+0010 	BD_MRKBG        0012 	BD_MRKEN        0022 	BD_SIZE         
+0015 	BD_SPARE        000A 	BD_TOPLN        0008 	BD_TXEND        
+0007 	BEL             0001 	BF_CONIN        0002 	BF_CONOUT       
+000B 	BF_CONST        0010 	BF_FCLOSE       0013 	BF_FDEL         
+0016 	BF_FMAKE        000F 	BF_FOPEN        0014 	BF_FREAD        
+0023 	BF_FSIZE        0015 	BF_FWRITE       0019 	BF_GETDSK       
+0009 	BF_PRTSTR       0006 	BF_RAWIO        000A 	BF_RDLINE       
+0021 	BF_READRN       0017 	BF_RENAME       001A 	BF_SETDMA       
+0022 	BF_WRITRN       0008 	BS              0BC6I'	CHGD            
+085B'	CLSSTR          0080 	CMDTAIL         0897'	COPYR           
+001A 	CPMEOF          000D 	CR              0864'	CRLFST          
+0858'	CSIPFX          0246*	CURBDP          014EI'	CURPOS          
+06C0'	D1R_TEXT        007F 	DEL             005C 	DFTFCB          
+0BB6I'	DIRTY           087D'	DLSTR           068F'	DRAW1R          
+0BB7I'	DRTLINE         0DD1'	DSPBUF          0017 	EDITROW         
+0000 	EM_CMD          0003 	EM_EX           0001 	EM_INS          
+0002 	EM_RPL          0004 	EM_SRCH         001B 	ESC             
+01F4 	ESCTMO          0028 	EXMAX           0ED2I'	FASTCH          
+0ED3I'	FASTN           0ED1I'	FASTOP          0020 	FCB_CR          
+0000 	FCB_DR          000C 	FCB_EX          0001 	FCB_FN          
+0009 	FCB_FT          0021 	FCB_R0          0022 	FCB_R1          
+0023 	FCB_R2          000F 	FCB_RC          000D 	FCB_S1          
+000E 	FCB_S2          0024 	FCB_SIZ         0484*	GBGETLN         
+043A*	GBLDHW          00D9I'	GOTOXY          0836I'	HELPSC          
+08DD'	HELPTX          086B'	HIDSTR          08CC'	HLPHINT         
+0860'	HOMSTR          0BB8I'	HSCROL          0879'	ILSTR           
+0867'	KLSTR           0001 	KT_ACT          0002 	KT_CHAR         
+0000 	KT_NONE         000A 	LF              0CD1'	LINEBUF         
+0104 	LNMAX           00FF 	MAXCOLS         0800 	MINGAP          
+2400 	MINMEM          0BBDI'	NCOLS           0BC2I'	NCOLSM          
+0BC3I'	NCOLSP          0BBEI'	NEDIT           0BC0I'	NEDITM          
+0BC1I'	NEDITP          0881'	NOFNSTR         FFFF 	NO_MARK         
+0BBCI'	NROWS           0BBFI'	NSTAT           0000 	NUL             
+074D'	OBL_DRAW        076F'	OBL_OUT         073D'	OBL_SK          
+0772'	OBL_TIL         0782'	OBL_TILDE       00C0'	ON8LP           
+00D2'	ON8SK           0519'	ONDGLP          053D'	ONDGNZ          
+052A'	ONDGPR          0516'	ONDIG           0736I'	OUTBOTLN        
+00AEI'	OUTCHR          0559'	OUTDCH          05AAI'	OUTDELLN        
+0794I'	OUTDLBL         0549I'	OUTICH          0569I'	OUTINSLN        
+04F3I'	OUTN16          00BE'	OUTNUM8         05A0'	OUTSRGF         
+0586'	OUTSRGN         00B2I'	OUTSTR          01C4'	PFN_EL          
+	MACRO-80 3.44	09-Dec-81	PAGE	S-1
+
+
+01AE'	PFN_EX          0198'	PFN_NL          0195'	PFN_NM          
+01D7'	PFN_NOFIL       0170I'	PRFNAM          0BBBI'	RDONLY          
+0BCE'	RECBUF          0BC7'	RECCH           0080 	RECMAX          
+0BC8'	RECPOS          0063I'	RECRST          0080 	RECSIZ          
+0BC5I'	REPACT          006AI'	REPCOMMIT       0083I'	REPGO           
+008FI'	REPMORE         007A'	RPC_LP          0C4E'	RPLYBUF         
+0BCA'	RPLYLEN         0BCC'	RPLYPOS         00A3'	RPM_YES         
+0050 	SCRCOLS         0282I'	SCRDRAW         0473I'	SCREDAT         
+0462I'	SCREDCL         0636I'	SCRLDNN         03C0I'	SCRLNE          
+05C7I'	SCRLUPN         0BB9'	SCRNN           0489'	SCROUTLN        
+04AD'	SCRO_LP         04A2'	SCRO_VG         0018 	SCRROWS         
+0CCF'	SDCNT           0381'	SDDN            0392'	SDDN_CUR        
+038E'	SDDN_MSG        0364'	SDEFT           035D'	SDEOF           
+02EA'	SDEOF1          0CD0'	SDEOFL          031E'	SDFAST          
+02A8'	SDFIL           02DA'	SDFULL          02C7'	SDLEND          
+0290'	SDLP            0335'	SDNO_VIS        0353'	SDNXT           
+0686'	SDN_DONE        065F'	SDN_LP          0653'	SDN_SK          
+02EC'	SDOUT           03A3'	SDPOS           03BA'	SDP_EL          
+03B4'	SDP_NL          0CCE'	SDROW           0BBA'	SDRROW          
+0313'	SDVIS1          0165I'	SHOWMOD         0872'	SHWSTR          
+03F7'	SLN_DEL         0407'	SLN_DOK         041F'	SLN_FULL        
+0416'	SLN_OVR         05A6'	SRGFST          00FAI'	STATCLR         
+010DI'	STATMSG         0018 	STATROW         0825'	STE_L           
+0BC4'	STMSGF          0813'	STN_E           0801'	STN_L           
+088B'	STRRO           07B1I'	STSTART         07EE'	STS_HINT        
+07FA'	STS_NAM         07F4'	STS_NOF         062D'	SUP_DONE        
+05F7'	SUP_LP          05EA'	SUP_S0          05DE'	SUP_SK          
+0009 	TAB             0424'	TABAFT          04BB'	TABEXP          
+0008 	TABWID          043F'	TAF_LP          0449'	TAF_NE          
+0460'	TAF_NO          045D'	TAF_YES         04F1'	TBX_DN          
+04C3'	TBX_LP          04EC'	TBX_NX          04DB'	TBX_TAB         
+04DB'	TBX_TS          03E8 	UBMAX           0002 	UT_DEL          
+0001 	UT_INS          0000 	UT_NONE         0ED8'	VEND1           
+0EDC'	VEND2           0245'	VLFLD           0EE0'	VPLINE          
+0ED6'	VPTR            06EB'	VPV_BASE        06CF'	VPV_GO          
+06E9'	VPV_HIT         06D2'	VPV_LP          06DF'	VPV_RD          
+0ED4'	VRBASE          0EDA'	VRDGAP          0220'	VRDI_BK         
+023E'	VRDI_TOP        06ED'	VRDLINE         0721'	VRDL_END        
+0733'	VRDL_EOF        0714'	VRDL_FULL       06F5'	VRDL_LP         
+0731'	VRDL_OK         06C3'	VRDPREV         01DD'	VRD_INIT        
+0253'	VRD_NEXT        0268'	VRN_CHK         027F'	VRN_END         
+0278'	VRN_RD          0EDE'	VRWP            0000 	WBOOT           
+
+
+
+No Fatal error(s)
+
+

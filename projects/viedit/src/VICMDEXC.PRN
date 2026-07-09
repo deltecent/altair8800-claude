@@ -1,0 +1,1201 @@
+	MACRO-80 3.44	09-Dec-81	PAGE	1
+
+
+                                ;============================================================
+                                ; FILE:    VICMDEXC.MAC
+                                ; PROJECT: VIEDIT (viedit/)
+                                ; MODULE:  ex command line -- parse, dispatch, :r :w :e, :stat
+                                ;------------------------------------------------------------
+                                ; Split out of VICMD.MAC -- see DESIGN.md / build_vi.py link order.
+                                ;============================================================
+                         C              INCLUDE VI.INC
+                         C      ;============================================================
+                         C      ; FILE:    VI.INC
+                         C      ; PROJECT: VIEDIT -- vi-style CP/M editor (clean-foundation rebuild; built
+                         C      ;          in the viedit/ directory, produces VIEDIT.COM)
+                         C      ; CPU:     Intel 8080 (strict -- no Z80 extensions)
+                         C      ; ASSEMBLER: Microsoft M80
+                         C      ;------------------------------------------------------------
+                         C      ; Shared equates for all VIEDIT modules. INCLUDE first in every .MAC.
+                         C      ; See DESIGN.md for the architecture.
+                         C      ;
+                         C      ; MODULES (link order):
+                         C      ;   VI.MAC       entry, TPA sizing, main loop, terminal autodetect, globals
+                         C      ;   VISCREEN.MAC VT100 output, screen redraw
+                         C      ;   VIKEY.MAC    key decoder
+                         C      ;   VIBUF.MAC    gap buffer text engine (verbatim CRLF storage)
+                         C      ;   VIWIN.MAC    in-RAM line-navigation primitives
+                         C      ;   VIFILEIO.MAC load (block copy), save (stream + ^Z pad)
+                         C      ;   VICMD.MAC    command dispatch + motions
+                         C      ;   VICMDOPS.MAC operators d/c/y, insert/replace handlers
+                         C      ;   VICMDEXC.MAC ex command line (:), :r/:w/:e/:stat
+                         C      ;   VICMDSCH.MAC find-char (f F t T), /?nN, *#, fast search, %
+                         C      ;   VICMDUND.MAC undo (u), repeat (.), shift (>> <<), marks
+                         C      ;   VICMDSUB.MAC ex substitute (:s)
+                         C      ;   VICMDDAT.MAC shared data: vars, messages, CMDTAB/ACTTAB, BLDTS
+                         C      ;   VIEND.MAC    BMDEND marker (linked last)
+                         C      ; VICMD was split by feature so each source file stays editable on the CP/M box
+                         C      ; (<= ~44 KB) and the single L80 command fits CP/M's ~127-char console line.
+                         C      ;============================================================
+                         C      
+                         C      ;------------------------------------------------------------
+                         C      ; CP/M SYSTEM ADDRESSES
+                         C      ;------------------------------------------------------------
+  0005                   C      BDOS    EQU     0005H           ; BDOS entry point
+  0000                   C      WBOOT   EQU     0000H           ; warm boot / exit to CP/M
+  005C                   C      DFTFCB  EQU     005CH           ; default FCB (command argument 1)
+  0080                   C      CMDTAIL EQU     0080H           ; command tail / default DMA
+                         C      
+                         C      ;------------------------------------------------------------
+                         C      ; BDOS FUNCTION NUMBERS
+                         C      ;------------------------------------------------------------
+  0001                   C      BF_CONIN  EQU   1               ; console input (blocking)
+  0002                   C      BF_CONOUT EQU   2               ; console output: E = char
+  0006                   C      BF_RAWIO  EQU   6               ; direct console I/O
+  0009                   C      BF_PRTSTR EQU   9               ; print $-terminated string: DE = addr
+  000A                   C      BF_RDLINE EQU   10              ; buffered console line input
+  000B                   C      BF_CONST  EQU   11              ; console status
+  000F                   C      BF_FOPEN  EQU   15              ; open file: DE=FCB -> A=FFH if not found
+  0010                   C      BF_FCLOSE EQU   16              ; close file: DE=FCB
+	MACRO-80 3.44	09-Dec-81	PAGE	1-1
+
+
+  0013                   C      BF_FDEL   EQU   19              ; delete file: DE=FCB
+  0014                   C      BF_FREAD  EQU   20              ; sequential read: DE=FCB -> A=0 ok
+  0015                   C      BF_FWRITE EQU   21              ; sequential write: DE=FCB -> A=0 ok
+  0016                   C      BF_FMAKE  EQU   22              ; create file: DE=FCB -> A=FFH if dir full
+  0017                   C      BF_RENAME EQU   23              ; rename: DE=FCB pair [old 0..15][new 16..31]
+  0019                   C      BF_GETDSK EQU   25              ; get current disk -> A (0=A, 1=B, ...)
+  001A                   C      BF_SETDMA EQU   26              ; set DMA address: DE=addr
+  0021                   C      BF_READRN EQU   33              ; random read:  DE=FCB (r0/r1/r2 = record)
+  0022                   C      BF_WRITRN EQU   34              ; random write: DE=FCB
+  0023                   C      BF_FSIZE  EQU   35              ; compute file size -> FCB r0/r1/r2 = #records
+                         C      
+                         C      ;------------------------------------------------------------
+                         C      ; ASCII AND CP/M CONTROL CODES
+                         C      ;------------------------------------------------------------
+  0000                   C      NUL     EQU     00H             ; null (OUTSTR terminator)
+  0007                   C      BEL     EQU     07H             ; bell
+  0008                   C      BS      EQU     08H             ; backspace (Ctrl-H)
+  0009                   C      TAB     EQU     09H             ; horizontal tab
+  000A                   C      LF      EQU     0AH             ; line feed  -- the line TERMINATOR
+  000D                   C      CR      EQU     0DH             ; carriage return -- decoration before LF
+  001B                   C      ESC     EQU     1BH             ; escape
+  007F                   C      DEL     EQU     7FH             ; rubout / delete
+  001A                   C      CPMEOF  EQU     1AH             ; CP/M end-of-file marker (Ctrl-Z)
+                         C      
+                         C      ;------------------------------------------------------------
+                         C      ; STORAGE MODEL -- VERBATIM (see DESIGN.md D1)
+                         C      ;
+                         C      ; The buffer stores file bytes EXACTLY as on disk: CR, LF, ^Z, all of it.
+                         C      ; No transform on load or save (block I/O).
+                         C      ;
+                         C      ; THE LINE-ENDING INVARIANT (the single rule that makes verbatim safe):
+                         C      ;   * LF terminates a line.
+                         C      ;   * A CR immediately before that LF is part of the line break: never
+                         C      ;     displayed; the cursor crosses the whole CR,LF (or a bare LF) as ONE
+                         C      ;     unit and is NEVER left resting between the CR and the LF.
+                         C      ;   * Any CR not immediately before an LF is an ordinary content byte.
+                         C      ;   * ^Z marks logical end-of-text.
+                         C      ; Enforced by GBMVRT/GBMVLT (cross CRLF atomically); every other primitive
+                         C      ; relies on the cursor never being mid-pair.
+                         C      ;------------------------------------------------------------
+                         C      
+                         C      ;------------------------------------------------------------
+                         C      ; SCREEN LAYOUT (VT100 / ANSI) -- defaults; runtime-configurable later
+                         C      ;------------------------------------------------------------
+  0018                   C      SCRROWS EQU     24              ; terminal rows
+  0050                   C      SCRCOLS EQU     80              ; terminal columns
+  0017                   C      EDITROW EQU     23              ; edit-area rows (1..EDITROW)
+  0018                   C      STATROW EQU     24              ; status / ex / ^G row
+  00FF                   C      MAXCOLS EQU     255             ; max content bytes per displayed line
+                         C                                      ; (255 = the 1-byte cursor-column ceiling;
+                         C                                      ;  longer lines warned at load -- D7)
+  0008                   C      TABWID  EQU     8               ; tab stop interval
+  0104                   C      LNMAX   EQU     260             ; INRDLN line-buffer cap (MAXCOLS + CRLF + slack)
+                         C      
+                         C      ;------------------------------------------------------------
+                         C      ; BUFFER DESCRIPTOR FIELD OFFSETS (BD_xxx)
+	MACRO-80 3.44	09-Dec-81	PAGE	1-2
+
+
+                         C      ;
+                         C      ; One descriptor for the active buffer. CURBDP -> active descriptor.
+                         C      ; BDFLD: A = BD_xxx offset -> HL = field address.
+                         C      ;
+                         C      ;   R1:  base .. base+GAPBG-1        (text before cursor)
+                         C      ;   Gap: base+GAPBG .. base+GAPEN-1
+                         C      ;   R2:  base+GAPEN .. base+BSIZE-1  (text at/after cursor)
+                         C      ;   Char under cursor = R2[0] = byte at base+GAPEN.
+                         C      ;   BD_CSOFF == BD_GAPBG always.
+                         C      ;------------------------------------------------------------
+  0000                   C      BD_BSTAR EQU    0               ; (2) buffer base address
+  0002                   C      BD_BSIZE EQU    2               ; (2) buffer capacity in bytes
+  0004                   C      BD_GAPBG EQU    4               ; (2) gap start offset (= CSOFF)
+  0006                   C      BD_GAPEN EQU    6               ; (2) gap end offset (R2 head)
+  0008                   C      BD_TXEND EQU    8               ; (2) logical text length (R1+R2)
+  000A                   C      BD_TOPLN EQU    10              ; (2) top-of-screen line (window-relative, 0-based)
+  000C                   C      BD_CSROW EQU    12              ; (1) cursor screen row 0-based
+  000D                   C      BD_CSCOL EQU    13              ; (1) cursor byte column 0-based
+  000E                   C      BD_CSOFF EQU    14              ; (2) cursor byte offset (= BD_GAPBG)
+  0010                   C      BD_MRKBG EQU    16              ; (2) visual mark start (NO_MARK = unset)
+  0012                   C      BD_MRKEN EQU    18              ; (2) visual mark end   (NO_MARK = unset)
+  0014                   C      BD_MODIF EQU    20              ; (1) 1 = unsaved changes
+  0015                   C      BD_SPARE EQU    21              ; (1) reserved
+  0016                   C      BD_FNAME EQU    22              ; (12) drive(1) + name(8) + ext(3)
+  0022                   C      BD_SIZE  EQU    34              ; bytes per descriptor
+                         C      
+                         C      ;------------------------------------------------------------
+                         C      ; MEMORY / GAP CONSTANTS
+                         C      ;------------------------------------------------------------
+  2400                   C      MINMEM  EQU     9*1024          ; minimum gap buffer to run
+  0800                   C      MINGAP  EQU     0800H           ; gap kept free for editing headroom
+  FFFF                   C      NO_MARK EQU     0FFFFH          ; BD_MRKBG/BD_MRKEN sentinel
+                         C      
+                         C      ;------------------------------------------------------------
+                         C      ; FCB FIELD OFFSETS
+                         C      ;------------------------------------------------------------
+  0000                   C      FCB_DR  EQU     0               ; drive byte (0 = current)
+  0001                   C      FCB_FN  EQU     1               ; filename, 8 bytes
+  0009                   C      FCB_FT  EQU     9               ; extension, 3 bytes
+  000C                   C      FCB_EX  EQU     12              ; extent number
+  000D                   C      FCB_S1  EQU     13              ; bytes in last record
+  000E                   C      FCB_S2  EQU     14              ; extent high
+  000F                   C      FCB_RC  EQU     15              ; record count
+  0020                   C      FCB_CR  EQU     32              ; current record
+  0021                   C      FCB_R0  EQU     33              ; random record lo
+  0022                   C      FCB_R1  EQU     34              ; random record mid
+  0023                   C      FCB_R2  EQU     35              ; random record hi
+  0024                   C      FCB_SIZ EQU     36              ; total FCB size
+                         C      
+  0080                   C      RECSIZ  EQU     128             ; CP/M DMA record size
+                         C      
+                         C      ;------------------------------------------------------------
+                         C      ; EDITOR MODE CONSTANTS (EDMODE) -- used from Phase 4 on
+                         C      ;------------------------------------------------------------
+  0000                   C      EM_CMD  EQU     0               ; command mode (default)
+  0001                   C      EM_INS  EQU     1               ; insert mode
+	MACRO-80 3.44	09-Dec-81	PAGE	1-3
+
+
+  0002                   C      EM_RPL  EQU     2               ; replace mode
+  0003                   C      EM_EX   EQU     3               ; ex command line
+  0004                   C      EM_SRCH EQU     4               ; search entry
+                         C      
+  0028                   C      EXMAX   EQU     40              ; max chars on the ':' ex command line (EXBUF cap).
+                         C                                      ; Shared: EXBUF (VICMDDAT) is DS EXMAX+1, the ex
+                         C                                      ; reader (VICMDEXC) caps input at EXMAX.
+                         C      
+                         C      ;------------------------------------------------------------
+                         C      ; KEY DECODER -- GETKEY return types (B register) and action codes
+                         C      ; (C register when B = KT_ACT).  See VIKEY.MAC.
+                         C      ;------------------------------------------------------------
+  0000                   C      KT_NONE EQU     0               ; no key (unrecognised ESC sequence, discarded)
+  0001                   C      KT_ACT  EQU     1               ; C = ACT_xxx action code
+  0002                   C      KT_CHAR EQU     2               ; C = ASCII character (printable or control)
+                         C      
+  0001                   C      ACT_CURUP EQU   1               ; cursor up    (ESC[A / ESC OA)
+  0002                   C      ACT_CURDN EQU   2               ; cursor down  (ESC[B / ESC OB)
+  0003                   C      ACT_CURRT EQU   3               ; cursor right (ESC[C / ESC OC)
+  0004                   C      ACT_CURLT EQU   4               ; cursor left  (ESC[D / ESC OD)
+  0005                   C      ACT_LINST EQU   5               ; Home / line start (ESC[H / ESC[1~)
+  0006                   C      ACT_LINEN EQU   6               ; End  / line end   (ESC[F / ESC[4~)
+  0007                   C      ACT_PGUP  EQU   7               ; page up   (ESC[5~)
+  0008                   C      ACT_PGDN  EQU   8               ; page down (ESC[6~)
+  0009                   C      ACT_INS   EQU   9               ; Insert key (ESC[2~)
+  000A                   C      ACT_DEL   EQU   10              ; Delete key (ESC[3~)
+  000B                   C      ACT_ESC   EQU   11              ; lone ESC (after timeout)
+  000B                   C      ACT_MAX   EQU   11              ; highest defined action code
+                         C      
+  01F4                   C      ESCTMO  EQU     500             ; polls before a lone ESC is confirmed
+                         C      
+                         C      ;------------------------------------------------------------
+                         C      ; UNDO record type codes (UNDOTYP) + capacity.  Shared so the undo engine
+                         C      ; and its callers in other modules agree on the constants.  See VICMDUND.
+                         C      ;------------------------------------------------------------
+  0000                   C      UT_NONE EQU     0               ; no recorded change (undo is a no-op)
+  0001                   C      UT_INS  EQU     1               ; text was inserted -> undo deletes it
+  0002                   C      UT_DEL  EQU     2               ; text was deleted  -> undo reinserts it
+  03E8                   C      UBMAX   EQU     1000            ; max bytes recordable in UNDOBUF (< its DS size)
+                                        PUBLIC  DOSAVE, EXKW, EXMSG, EX_FIN, EX_STAT, GBCSOF
+                                        PUBLIC  ISEOL, PGSDLT, PKEOL, PKRTF, SBHLDE, STATHOME
+                                        PUBLIC  UINSCL, VC_EX
+                                        EXTRN   AUTOSCR, BCONIN, BDFLD, BLDTS, DGM_BLT, DGM_BUF
+                                        EXTRN   DGM_FREE, DGM_LNS, DIRTY, EBADCMD, EFNPTR, EMODF
+                                        EXTRN   ENOFILE, ENOTFND, ERDONLY, ETOOBIG, EWANTF, EXBUF
+                                        EXTRN   EXLEN, EX_S, EX_SUB, FCBSV, FISAVE, GBINSRT
+                                        EXTRN   GBLDHW, GBMLNE, GBMVRT, GBNLNS, GBPKRT, GOTOPOS
+                                        EXTRN   GOTOXY, GSIZMSG, HELPSC, INFCB, IRGETB, IRINIT
+                                        EXTRN   ISRNGC, NSTAT, OUTCHR, OUTFCB, OUTN16, OUTSTR
+                                        EXTRN   PGTOP, RDONLY, RDPOS, REINIT, RMODSV, RNEED
+                                        EXTRN   SCRDELTA, SCRDRAW, STATCLR, STATMSG, SVERR, SVWRTG
+                                        EXTRN   SVWRTN, UINS1, VADJ, VC_CTRLG, VIQUIT, WWANTQ
+  0000'                                 CSEG
+                                ;============================================================
+                                ; VC_EX - ex command line.  Read ':...' on the status row, then execute.
+                                ;============================================================
+	MACRO-80 3.44	09-Dec-81	PAGE	1-4
+
+
+  0000'                         VC_EX:
+  0000'   CD 04AE'                      CALL    STATHOME        ; clear status row, home cursor to it
+  0003'   3E 3A                         MVI     A,':'
+  0005'   CD 0000*                      CALL    OUTCHR
+  0008'   21 0000*                      LXI     H,EXBUF
+  000B'   0E 00                         MVI     C,0             ; C = count
+  000D'                         EX_RD:
+  000D'   C5                            PUSH    B
+  000E'   E5                            PUSH    H
+  000F'   CD 0000*                      CALL    BCONIN
+  0012'   E1                            POP     H
+  0013'   C1                            POP     B
+  0014'   FE 0D                         CPI     CR
+  0016'   CA 0065'                      JZ      EX_DO
+  0019'   FE 08                         CPI     BS
+  001B'   CA 0045'                      JZ      EX_BS
+  001E'   FE 7F                         CPI     DEL
+  0020'   CA 0045'                      JZ      EX_BS
+  0023'   FE 1B                         CPI     ESC
+  0025'   CA 0062'                      JZ      EX_CAN
+                                        ; store + echo (cap at EXMAX)
+  0028'   47                            MOV     B,A
+  0029'   79                            MOV     A,C
+  002A'   FE 28                         CPI     EXMAX
+  002C'   D2 003D'                      JNC     EX_FULL         ; full: bell, ignore
+  002F'   78                            MOV     A,B
+  0030'   77                            MOV     M,A
+  0031'   23                            INX     H
+  0032'   0C                            INR     C
+  0033'   C5                            PUSH    B
+  0034'   E5                            PUSH    H
+  0035'   CD 0000*                      CALL    OUTCHR
+  0038'   E1                            POP     H
+  0039'   C1                            POP     B
+  003A'   C3 000D'                      JMP     EX_RD
+  003D'                         EX_FULL:
+  003D'   3E 07                         MVI     A,BEL
+  003F'   CD 0000*                      CALL    OUTCHR
+  0042'   C3 000D'                      JMP     EX_RD
+  0045'                         EX_BS:
+  0045'   79                            MOV     A,C
+  0046'   B7                            ORA     A
+  0047'   CA 0062'                      JZ      EX_CAN          ; BS past the prompt cancels ex mode (vi)
+  004A'   2B                            DCX     H
+  004B'   0D                            DCR     C
+  004C'   C5                            PUSH    B               ; OUTCHR clobbers B,C,H,L -- save the count/ptr
+  004D'   E5                            PUSH    H
+  004E'   3E 08                         MVI     A,BS
+  0050'   CD 0000*                      CALL    OUTCHR
+  0053'   3E 20                         MVI     A,' '
+  0055'   CD 0000*                      CALL    OUTCHR
+  0058'   3E 08                         MVI     A,BS
+  005A'   CD 0000*                      CALL    OUTCHR
+  005D'   E1                            POP     H
+  005E'   C1                            POP     B
+  005F'   C3 000D'                      JMP     EX_RD
+	MACRO-80 3.44	09-Dec-81	PAGE	1-5
+
+
+  0062'                         EX_CAN:
+  0062'   C3 0000*                      JMP     STATCLR         ; clear the ':' prompt; cursor-only update
+  0065'                         EX_DO:
+  0065'   79                            MOV     A,C
+  0066'   32 0000*                      STA     EXLEN
+                                        ; NUL-terminate EXBUF so the filename parsers can stop on the end
+  0069'   16 00                         MVI     D,0
+  006B'   5F                            MOV     E,A
+  006C'   21 0000*                      LXI     H,EXBUF
+  006F'   19                            DAD     D
+  0070'   36 00                         MVI     M,0
+  0072'   CD 0000*                      CALL    STATCLR
+                                        ; parse EXBUF[0]
+  0075'   3A 0000*                      LDA     EXLEN
+  0078'   B7                            ORA     A
+  0079'   CA 04A7'                      JZ      EX_FIN          ; empty ':' -> nothing
+  007C'   3A 0000*                      LDA     EXBUF
+  007F'   CD 0000*                      CALL    ISRNGC          ; leading line-address? (digit . $ % ,)
+  0082'   CA 0000*                      JZ      EX_SUB          ; ranged ex command -> substitute engine
+  0085'   3A 0000*                      LDA     EXBUF
+  0088'   FE 71                         CPI     'q'
+  008A'   CA 0420'                      JZ      EX_Q
+  008D'   FE 77                         CPI     'w'
+  008F'   CA 0440'                      JZ      EX_W
+  0092'   FE 72                         CPI     'r'             ; :r filename -> read a file in below the cursor
+  0094'   CA 00B7'                      JZ      EX_R
+  0097'   FE 65                         CPI     'e'             ; :e filename -> edit (load) a different file
+  0099'   CA 012A'                      JZ      EX_E
+  009C'   FE 78                         CPI     'x'
+  009E'   CA 049A'                      JZ      EX_WQ
+  00A1'   FE 68                         CPI     'h'             ; :h / :help -> help overlay
+  00A3'   CA 00B1'                      JZ      EX_HELP
+  00A6'   FE 73                         CPI     's'             ; :s.../:%s... substitute, or :stat (disambiguated)
+  00A8'   CA 0000*                      JZ      EX_S
+                                        ; unknown
+  00AB'   11 0000*                      LXI     D,EBADCMD
+  00AE'   C3 04A4'                      JMP     EXMSG
+  00B1'                         EX_HELP:
+  00B1'   CD 0000*                      CALL    HELPSC          ; paints help, waits for a key, raises DIRTY
+  00B4'   C3 04A7'                      JMP     EX_FIN          ; main loop repaints via DIRTY
+                                
+                                ;------------------------------------------------------------
+                                ; EX_R - ':r filename' : read a file in below the current line (vi).
+                                ;------------------------------------------------------------
+  00B7'                         EX_R:
+  00B7'   21 0001*                      LXI     H,EXBUF+1       ; past the 'r'
+  00BA'   CD 034B'                      CALL    SKIPWS
+  00BD'   B7                            ORA     A
+  00BE'   CA 0124'                      JZ      EXR_NONM        ; no filename given
+                                        ; Remember the modified flag.  When the buffer has no current filename,
+                                        ; reading a file in must not by itself mark it modified (there is no file
+                                        ; it is out of sync with, so :q should not warn); we restore it below.
+                                        ; A named buffer keeps the insert's modified mark, so :q still protects
+                                        ; the read-in text.
+  00C1'   3E 14                         MVI     A,BD_MODIF
+  00C3'   CD 0000*                      CALL    BDFLD
+	MACRO-80 3.44	09-Dec-81	PAGE	1-6
+
+
+  00C6'   7E                            MOV     A,M
+  00C7'   32 0000*                      STA     RMODSV
+                                        ; the byte reader works through INFCB, so swap the named file in and
+                                        ; restore the real INFCB afterwards (the original file is fully resident).
+  00CA'   21 0000*                      LXI     H,INFCB
+  00CD'   11 0000*                      LXI     D,FCBSV
+  00D0'   CD 0353'                      CALL    CPFCB           ; FCBSV = INFCB
+  00D3'   21 0001*                      LXI     H,EXBUF+1
+  00D6'   CD 034B'                      CALL    SKIPWS
+  00D9'   11 0000*                      LXI     D,INFCB
+  00DC'   CD 036D'                      CALL    PARSEFN         ; INFCB = parsed name
+  00DF'   CD 029A'                      CALL    DORDF           ; A = 0 ok / 1 not found / 2 won't fit
+  00E2'   F5                            PUSH    PSW
+  00E3'   21 0000*                      LXI     H,FCBSV
+  00E6'   11 0000*                      LXI     D,INFCB
+  00E9'   CD 0353'                      CALL    CPFCB           ; restore the real INFCB
+  00EC'   F1                            POP     PSW
+  00ED'   FE 01                         CPI     1
+  00EF'   CA 0118'                      JZ      EXR_NF
+  00F2'   FE 02                         CPI     2
+  00F4'   CA 011E'                      JZ      EXR_BIG
+                                        ; read succeeded.  If the buffer is unnamed (BD_FNAME name byte is 0,
+                                        ; as set at startup with no file), restore the pre-read modified flag so
+                                        ; :q does not warn about text that merely came in from disk.  :r never
+                                        ; touches BD_FNAME, so this test is still valid after the read.
+  00F7'   3E 16                         MVI     A,BD_FNAME
+  00F9'   CD 0000*                      CALL    BDFLD
+  00FC'   23                            INX     H               ; HL -> first name char (skip drive byte)
+  00FD'   7E                            MOV     A,M
+  00FE'   FE 20                         CPI     ' '
+  0100'   CA 0107'                      JZ      EXR_RSTM
+  0103'   B7                            ORA     A
+  0104'   C2 0110'                      JNZ     EXR_DON         ; named buffer -> leave it marked modified
+  0107'                         EXR_RSTM:
+  0107'   3E 14                         MVI     A,BD_MODIF
+  0109'   CD 0000*                      CALL    BDFLD           ; HL = &BD_MODIF
+  010C'   3A 0000*                      LDA     RMODSV
+  010F'   77                            MOV     M,A             ; restore the pre-read modified flag
+  0110'                         EXR_DON:
+  0110'   3E 01                         MVI     A,1
+  0112'   32 0000*                      STA     DIRTY           ; new text inserted -> repaint the edit area
+  0115'   C3 04A7'                      JMP     EX_FIN
+  0118'                         EXR_NF:
+  0118'   11 0000*                      LXI     D,ENOTFND       ; 'File not found'
+  011B'   C3 04A4'                      JMP     EXMSG
+  011E'                         EXR_BIG:
+  011E'   11 0000*                      LXI     D,ETOOBIG       ; 'File too large'  (nothing was inserted)
+  0121'   C3 04A4'                      JMP     EXMSG
+  0124'                         EXR_NONM:
+  0124'   11 0000*                      LXI     D,ENOFILE       ; 'No file name'
+  0127'   C3 04A4'                      JMP     EXMSG
+                                
+                                ;------------------------------------------------------------
+                                ; EX_E - ':e[!] filename' : discard the buffer and load a different file.
+                                ; Refuses if the buffer has unsaved changes unless '!' is given.
+                                ;------------------------------------------------------------
+	MACRO-80 3.44	09-Dec-81	PAGE	1-7
+
+
+  012A'                         EX_E:
+  012A'   21 0001*                      LXI     H,EXBUF+1       ; past the 'e'
+  012D'   AF                            XRA     A
+  012E'   32 0000*                      STA     EWANTF
+  0131'   7E                            MOV     A,M
+  0132'   FE 21                         CPI     '!'             ; :e! -> discard unsaved changes
+  0134'   C2 013D'                      JNZ     EE_NOB
+  0137'   3E 01                         MVI     A,1
+  0139'   32 0000*                      STA     EWANTF
+  013C'   23                            INX     H
+  013D'                         EE_NOB:
+  013D'   CD 034B'                      CALL    SKIPWS
+  0140'   B7                            ORA     A
+  0141'   CA 01F1'                      JZ      EE_NONM         ; no filename given
+  0144'   22 0000*                      SHLD    EFNPTR          ; remember the filename pointer
+  0147'   3A 0000*                      LDA     EWANTF
+  014A'   B7                            ORA     A
+  014B'   C2 0158'                      JNZ     EE_LOAD         ; forced -> skip the modified guard
+  014E'   3E 14                         MVI     A,BD_MODIF
+  0150'   CD 0000*                      CALL    BDFLD
+  0153'   7E                            MOV     A,M
+  0154'   B7                            ORA     A
+  0155'   C2 01EB'                      JNZ     EE_MODF
+  0158'                         EE_LOAD:
+                                        ; Size-check the target on a TEMP fcb BEFORE discarding the buffer, so a
+                                        ; too-large file is refused with the current file left intact (mirrors
+                                        ; FIOPEN's gate: too big if records > (BD_BSIZE - MINGAP) >> 7).
+  0158'   2A 0000*                      LHLD    EFNPTR
+  015B'   11 0000*                      LXI     D,FCBSV
+  015E'   CD 036D'                      CALL    PARSEFN
+  0161'   AF                            XRA     A
+  0162'   32 0020*                      STA     FCBSV+FCB_CR
+  0165'   11 0000*                      LXI     D,FCBSV
+  0168'   0E 0F                         MVI     C,BF_FOPEN
+  016A'   CD 0005                       CALL    BDOS
+  016D'   FE FF                         CPI     0FFH
+  016F'   CA 01AE'                      JZ      EE_FITS         ; not on disk -> new/empty file, always fits
+  0172'   11 0000*                      LXI     D,FCBSV
+  0175'   0E 23                         MVI     C,BF_FSIZE
+  0177'   CD 0005                       CALL    BDOS
+  017A'   11 0000*                      LXI     D,FCBSV         ; close now; REINIT's FIOPEN reopens
+  017D'   0E 10                         MVI     C,BF_FCLOSE
+  017F'   CD 0005                       CALL    BDOS
+  0182'   3A 0023*                      LDA     FCBSV+FCB_R2
+  0185'   B7                            ORA     A
+  0186'   C2 01E5'                      JNZ     EE_TOBIG        ; >= 16M records -> far too big
+  0189'   3A 0022*                      LDA     FCBSV+FCB_R1
+  018C'   57                            MOV     D,A
+  018D'   3A 0021*                      LDA     FCBSV+FCB_R0
+  0190'   5F                            MOV     E,A             ; DE = file size in records
+  0191'   3E 02                         MVI     A,BD_BSIZE
+  0193'   CD 0000*                      CALL    GBLDHW
+  0196'   01 F800                       LXI     B,0-MINGAP
+  0199'   09                            DAD     B               ; HL = BSIZE - MINGAP = usable bytes
+  019A'   06 07                         MVI     B,7
+  019C'                         EE_SHR:
+	MACRO-80 3.44	09-Dec-81	PAGE	1-8
+
+
+  019C'   AF                            XRA     A               ; clear carry
+  019D'   7C                            MOV     A,H
+  019E'   1F                            RAR
+  019F'   67                            MOV     H,A
+  01A0'   7D                            MOV     A,L
+  01A1'   1F                            RAR
+  01A2'   6F                            MOV     L,A
+  01A3'   05                            DCR     B
+  01A4'   C2 019C'                      JNZ     EE_SHR          ; HL = usable records
+  01A7'   7D                            MOV     A,L             ; too big if cap (HL) < file (DE): CY on HL - DE
+  01A8'   93                            SUB     E
+  01A9'   7C                            MOV     A,H
+  01AA'   9A                            SBB     D
+  01AB'   DA 01E5'                      JC      EE_TOBIG
+  01AE'                         EE_FITS:
+                                        ; commit: build INFCB, OUTFCB and BD_FNAME from the typed name, then load
+  01AE'   2A 0000*                      LHLD    EFNPTR
+  01B1'   11 0000*                      LXI     D,INFCB
+  01B4'   CD 036D'                      CALL    PARSEFN
+  01B7'   2A 0000*                      LHLD    EFNPTR
+  01BA'   11 0000*                      LXI     D,OUTFCB
+  01BD'   CD 036D'                      CALL    PARSEFN
+  01C0'   3E 16                         MVI     A,BD_FNAME
+  01C2'   CD 0000*                      CALL    BDFLD
+  01C5'   EB                            XCHG                    ; DE = &BD_FNAME
+  01C6'   21 0000*                      LXI     H,OUTFCB        ; copy drive+name+ext (12 bytes)
+  01C9'   06 0C                         MVI     B,12
+  01CB'                         EE_CPN:
+  01CB'   7E                            MOV     A,M
+  01CC'   12                            STAX    D
+  01CD'   23                            INX     H
+  01CE'   13                            INX     D
+  01CF'   05                            DCR     B
+  01D0'   C2 01CB'                      JNZ     EE_CPN
+  01D3'   CD 0000*                      CALL    REINIT          ; fits -> loads the new file (A = 0)
+                                        ; repaint the new buffer (cursor is at 0,0) and leave a status line that
+                                        ; survives -- no DIRTY, so the main loop will not repaint over it.
+  01D6'   CD 0000*                      CALL    VADJ
+  01D9'   CD 0000*                      CALL    AUTOSCR
+  01DC'   CD 0000*                      CALL    SCRDRAW
+  01DF'   CD 025B'                      CALL    STEDIT          ; '"NAME" NNNL, NNNB'
+  01E2'   C3 04A7'                      JMP     EX_FIN
+  01E5'                         EE_TOBIG:
+                                        ; refused: nothing was committed, so the current buffer/view stay intact
+  01E5'   11 0000*                      LXI     D,ETOOBIG
+  01E8'   C3 04A4'                      JMP     EXMSG
+  01EB'                         EE_MODF:
+  01EB'   11 0000*                      LXI     D,EMODF
+  01EE'   C3 04A4'                      JMP     EXMSG
+  01F1'                         EE_NONM:
+                                        ; :e with no filename -> if a file is loaded, show the ^G status line;
+                                        ; only report "No file name" when no file has ever been named.
+  01F1'   3E 17                         MVI     A,BD_FNAME+1    ; first name char (0 = unnamed, as zeroed at start)
+  01F3'   CD 0000*                      CALL    BDFLD
+  01F6'   7E                            MOV     A,M
+  01F7'   B7                            ORA     A
+	MACRO-80 3.44	09-Dec-81	PAGE	1-9
+
+
+  01F8'   CA 0201'                      JZ      EE_NONM2
+  01FB'   CD 0000*                      CALL    VC_CTRLG        ; file loaded -> "NAME" [readonly] line N of M col C
+  01FE'   C3 04A7'                      JMP     EX_FIN
+  0201'                         EE_NONM2:
+  0201'   11 0000*                      LXI     D,ENOFILE
+  0204'   C3 04A4'                      JMP     EXMSG
+                                
+                                ;------------------------------------------------------------
+                                ; STNAMQ - STATCLR, then print '"NAME" ' (OUTFCB's filename) on the status row.
+                                ;------------------------------------------------------------
+  0207'                         STNAMQ:
+  0207'   CD 04AE'                      CALL    STATHOME        ; clear status row, home cursor to it
+  020A'   3E 22                         MVI     A,'"'
+  020C'   CD 0000*                      CALL    OUTCHR
+  020F'   CD 0261'                      CALL    PRSVNM
+  0212'   3E 22                         MVI     A,'"'
+  0214'   CD 0000*                      CALL    OUTCHR
+  0217'   3E 20                         MVI     A,' '
+  0219'   C3 0000*                      JMP     OUTCHR
+                                
+                                ;------------------------------------------------------------
+                                ; STCNT - print 'NNNL, NNNB': line count (GBNLNS) and byte count (BD_TXEND).
+                                ;------------------------------------------------------------
+  021C'                         STCNT:
+  021C'   CD 0000*                      CALL    GBNLNS
+  021F'   D2 0225'                      JNC     STC_OK
+  0222'   21 0000                       LXI     H,0
+  0225'                         STC_OK:
+  0225'   CD 0000*                      CALL    OUTN16
+  0228'   3E 4C                         MVI     A,'L'
+  022A'   CD 0000*                      CALL    OUTCHR
+  022D'   11 0000*                      LXI     D,GSIZMSG       ; ', '
+  0230'   CD 0000*                      CALL    OUTSTR
+  0233'   3E 08                         MVI     A,BD_TXEND
+  0235'   CD 0000*                      CALL    GBLDHW
+  0238'   CD 0000*                      CALL    OUTN16
+  023B'   3E 42                         MVI     A,'B'
+  023D'   C3 0000*                      JMP     OUTCHR
+                                
+                                ;------------------------------------------------------------
+                                ; STSAVE - vi-style save status (name from OUTFCB):
+                                ;   A != 0  -> '"NAME" writing NNNL, NNNB'   (before the slow write)
+                                ;   A == 0  -> '"NAME" NNNL, NNNB written'    (on completion)
+                                ;------------------------------------------------------------
+  0240'                         STSAVE:
+  0240'   F5                            PUSH    PSW
+  0241'   CD 0207'                      CALL    STNAMQ
+  0244'   F1                            POP     PSW
+  0245'   B7                            ORA     A
+  0246'   CA 0252'                      JZ      STSV_A
+  0249'   11 0000*                      LXI     D,SVWRTG        ; 'writing '
+  024C'   CD 0000*                      CALL    OUTSTR
+  024F'   C3 021C'                      JMP     STCNT
+  0252'                         STSV_A:
+  0252'   CD 021C'                      CALL    STCNT
+  0255'   11 0000*                      LXI     D,SVWRTN        ; ' written'
+	MACRO-80 3.44	09-Dec-81	PAGE	1-10
+
+
+  0258'   C3 0000*                      JMP     OUTSTR
+                                
+                                ;------------------------------------------------------------
+                                ; STEDIT - ':e' loaded-file status: '"NAME" NNNL, NNNB'.
+                                ;------------------------------------------------------------
+  025B'                         STEDIT:
+  025B'   CD 0207'                      CALL    STNAMQ
+  025E'   C3 021C'                      JMP     STCNT
+                                
+                                ;------------------------------------------------------------
+                                ; PRSVNM - print OUTFCB's filename as NAME.EXT (trailing spaces trimmed; the
+                                ; '.' is omitted when there is no extension).
+                                ;------------------------------------------------------------
+  0261'                         PRSVNM:
+  0261'   21 0001*                      LXI     H,OUTFCB+FCB_FN
+  0264'   06 08                         MVI     B,8
+  0266'                         PSV_N:
+  0266'   7E                            MOV     A,M
+  0267'   FE 20                         CPI     ' '
+  0269'   CA 0278'                      JZ      PSV_NE
+  026C'   C5                            PUSH    B
+  026D'   E5                            PUSH    H
+  026E'   CD 0000*                      CALL    OUTCHR
+  0271'   E1                            POP     H
+  0272'   C1                            POP     B
+  0273'   23                            INX     H
+  0274'   05                            DCR     B
+  0275'   C2 0266'                      JNZ     PSV_N
+  0278'                         PSV_NE:
+  0278'   21 0009*                      LXI     H,OUTFCB+FCB_FT
+  027B'   7E                            MOV     A,M
+  027C'   FE 20                         CPI     ' '
+  027E'   C8                            RZ                      ; no extension
+  027F'   3E 2E                         MVI     A,'.'
+  0281'   CD 0000*                      CALL    OUTCHR
+  0284'   21 0009*                      LXI     H,OUTFCB+FCB_FT
+  0287'   06 03                         MVI     B,3
+  0289'                         PSV_X:
+  0289'   7E                            MOV     A,M
+  028A'   FE 20                         CPI     ' '
+  028C'   C8                            RZ
+  028D'   C5                            PUSH    B
+  028E'   E5                            PUSH    H
+  028F'   CD 0000*                      CALL    OUTCHR
+  0292'   E1                            POP     H
+  0293'   C1                            POP     B
+  0294'   23                            INX     H
+  0295'   05                            DCR     B
+  0296'   C2 0289'                      JNZ     PSV_X
+  0299'   C9                            RET
+                                
+                                ;------------------------------------------------------------
+                                ; DORDF - read the file in INFCB into the buffer, on the line below the cursor.
+                                ; An up-front FSIZE gate (like FIOPEN) refuses a file that would not fit in the
+                                ; free gap, so nothing is ever partially inserted.  GBINSRT marks the buffer
+                                ; modified and invalidates the line caches.  The cursor is left on the first
+	MACRO-80 3.44	09-Dec-81	PAGE	1-11
+
+
+                                ; byte read in.  Exit: A = 0 ok / 1 not found / 2 won't fit.
+                                ;------------------------------------------------------------
+  029A'                         DORDF:
+  029A'   AF                            XRA     A
+  029B'   32 0020*                      STA     INFCB+FCB_CR
+  029E'   11 0000*                      LXI     D,INFCB
+  02A1'   0E 0F                         MVI     C,BF_FOPEN
+  02A3'   CD 0005                       CALL    BDOS
+  02A6'   FE FF                         CPI     0FFH
+  02A8'   CA 0330'                      JZ      DRF_NF
+                                        ; size gate: FSIZE -> file size in 128-byte records (INFCB R0/R1/R2)
+  02AB'   11 0000*                      LXI     D,INFCB
+  02AE'   0E 23                         MVI     C,BF_FSIZE
+  02B0'   CD 0005                       CALL    BDOS
+  02B3'   3A 0023*                      LDA     INFCB+FCB_R2
+  02B6'   B7                            ORA     A
+  02B7'   C2 0325'                      JNZ     DRF_BIG         ; >= 16M records -> far too big
+  02BA'   3A 0022*                      LDA     INFCB+FCB_R1
+  02BD'   57                            MOV     D,A
+  02BE'   3A 0021*                      LDA     INFCB+FCB_R0
+  02C1'   5F                            MOV     E,A
+  02C2'   EB                            XCHG
+  02C3'   22 0000*                      SHLD    RNEED           ; RNEED = file size in records
+                                        ; cap (records) = (GAPEN - GAPBG) >> 7  = free gap bytes / 128
+  02C6'   3E 06                         MVI     A,BD_GAPEN
+  02C8'   CD 0000*                      CALL    GBLDHW
+  02CB'   EB                            XCHG                    ; DE = GAPEN
+  02CC'   3E 04                         MVI     A,BD_GAPBG
+  02CE'   CD 0000*                      CALL    GBLDHW          ; HL = GAPBG
+  02D1'   7B                            MOV     A,E
+  02D2'   95                            SUB     L
+  02D3'   6F                            MOV     L,A
+  02D4'   7A                            MOV     A,D
+  02D5'   9C                            SBB     H
+  02D6'   67                            MOV     H,A             ; HL = GAPEN - GAPBG = free gap bytes
+  02D7'   06 07                         MVI     B,7
+  02D9'                         DRF_SH:
+  02D9'   B7                            ORA     A               ; clear carry
+  02DA'   7C                            MOV     A,H
+  02DB'   1F                            RAR
+  02DC'   67                            MOV     H,A
+  02DD'   7D                            MOV     A,L
+  02DE'   1F                            RAR
+  02DF'   6F                            MOV     L,A
+  02E0'   05                            DCR     B
+  02E1'   C2 02D9'                      JNZ     DRF_SH          ; HL = free records
+  02E4'   EB                            XCHG                    ; DE = free records
+  02E5'   2A 0000*                      LHLD    RNEED           ; HL = needed records
+  02E8'   7B                            MOV     A,E
+  02E9'   95                            SUB     L
+  02EA'   7A                            MOV     A,D
+  02EB'   9C                            SBB     H               ; free - needed; CY if needed > free
+  02EC'   DA 0325'                      JC      DRF_BIG
+                                        ; FSIZE perturbs the random fields -> reset CR before the sequential read
+  02EF'   AF                            XRA     A
+  02F0'   32 0020*                      STA     INFCB+FCB_CR
+	MACRO-80 3.44	09-Dec-81	PAGE	1-12
+
+
+                                        ; position the gap at the start of the line below the cursor
+  02F3'   CD 0333'                      CALL    RPOS
+  02F6'   CD 04A8'                      CALL    GBCSOF          ; HL = cursor byte offset
+  02F9'   22 0000*                      SHLD    RDPOS           ; remember the insertion start (restore cursor)
+  02FC'   CD 0000*                      CALL    IRINIT
+  02FF'                         DRF_RL:
+  02FF'   CD 0000*                      CALL    IRGETB
+  0302'   DA 0315'                      JC      DRF_OK          ; EOF
+  0305'   FE 1A                         CPI     CPMEOF
+  0307'   CA 0315'                      JZ      DRF_OK          ; ^Z ends a CP/M text file
+  030A'   CD 0000*                      CALL    GBINSRT
+  030D'   FE FF                         CPI     0FFH
+  030F'   CA 0315'                      JZ      DRF_OK          ; gap full (defensive: the size gate should prevent)
+  0312'   C3 02FF'                      JMP     DRF_RL
+  0315'                         DRF_OK:
+  0315'   11 0000*                      LXI     D,INFCB
+  0318'   0E 10                         MVI     C,BF_FCLOSE
+  031A'   CD 0005                       CALL    BDOS
+  031D'   2A 0000*                      LHLD    RDPOS
+  0320'   CD 0000*                      CALL    GOTOPOS         ; cursor -> first byte read in
+  0323'   AF                            XRA     A
+  0324'   C9                            RET
+  0325'                         DRF_BIG:
+  0325'   11 0000*                      LXI     D,INFCB
+  0328'   0E 10                         MVI     C,BF_FCLOSE
+  032A'   CD 0005                       CALL    BDOS
+  032D'   3E 02                         MVI     A,2
+  032F'   C9                            RET
+  0330'                         DRF_NF:
+  0330'   3E 01                         MVI     A,1
+  0332'   C9                            RET
+                                
+                                ;------------------------------------------------------------
+                                ; RPOS - move the gap to the start of the line BELOW the cursor (where :r
+                                ; inserts).  Crosses this line's CR,LF; at the last line with no trailing
+                                ; newline it appends one so the read-in text starts on a fresh line.
+                                ;------------------------------------------------------------
+  0333'                         RPOS:
+  0333'   CD 0000*                      CALL    GBMLNE          ; cursor -> this line's break (or EOB)
+  0336'   CD 04C7'                      CALL    PKRTF           ; A = byte right of cursor; Z if EOF
+  0339'   CA 0340'                      JZ      RPOSEB          ; end of buffer -> last line, no newline
+  033C'   CD 0000*                      CALL    GBMVRT          ; cross CR,LF -> start of the next line
+  033F'   C9                            RET
+  0340'                         RPOSEB:
+  0340'   3E 0D                         MVI     A,CR
+  0342'   CD 0000*                      CALL    GBINSRT
+  0345'   3E 0A                         MVI     A,LF
+  0347'   CD 0000*                      CALL    GBINSRT
+  034A'   C9                            RET
+                                
+                                ;------------------------------------------------------------
+                                ; SKIPWS - advance HL past spaces.  Exit: A = first non-space byte (0 at end).
+                                ;------------------------------------------------------------
+  034B'                         SKIPWS:
+  034B'   7E                            MOV     A,M
+  034C'   FE 20                         CPI     ' '
+	MACRO-80 3.44	09-Dec-81	PAGE	1-13
+
+
+  034E'   C0                            RNZ
+  034F'   23                            INX     H
+  0350'   C3 034B'                      JMP     SKIPWS
+                                
+                                ;------------------------------------------------------------
+                                ; CPFCB - copy FCB_SIZ bytes from [HL] to [DE].
+                                ;------------------------------------------------------------
+  0353'                         CPFCB:
+  0353'   06 24                         MVI     B,FCB_SIZ
+  0355'                         CPF_L:
+  0355'   7E                            MOV     A,M
+  0356'   12                            STAX    D
+  0357'   23                            INX     H
+  0358'   13                            INX     D
+  0359'   05                            DCR     B
+  035A'   C2 0355'                      JNZ     CPF_L
+  035D'   C9                            RET
+                                
+                                ;------------------------------------------------------------
+                                ; UPCASE - fold A to upper case if it is 'a'..'z'.
+                                ;------------------------------------------------------------
+  035E'                         UPCASE:
+  035E'   FE 61                         CPI     'a'
+  0360'   D8                            RC
+  0361'   FE 7B                         CPI     'z'+1
+  0363'   D0                            RNC
+  0364'   D6 20                         SUI     20H
+  0366'   C9                            RET
+                                
+                                ;------------------------------------------------------------
+                                ; PFEND - Z set if A is a filename terminator (NUL or space).  Preserves A.
+                                ;------------------------------------------------------------
+  0367'                         PFEND:
+  0367'   FE 00                         CPI     0
+  0369'   C8                            RZ
+  036A'   FE 20                         CPI     ' '
+  036C'   C9                            RET
+                                
+                                ;------------------------------------------------------------
+                                ; PARSEFN - parse "[d:]NAME[.EXT]" at [HL] into the FCB at [DE].
+                                ; Letters upcased; NAME (<=8) and EXT (<=3) space-padded; extra chars dropped;
+                                ; EX,S1,S2,RC zeroed.  Terminated by NUL or space.  (FCB_CR is set by the
+                                ; caller before I/O.)  Clobbers all registers.
+                                ;------------------------------------------------------------
+  036D'                         PARSEFN:
+  036D'   D5                            PUSH    D               ; FCB base
+                                        ; drive: a "d:" prefix sets 1..16, else 0 (current)
+  036E'   23                            INX     H
+  036F'   7E                            MOV     A,M             ; second char
+  0370'   2B                            DCX     H
+  0371'   FE 3A                         CPI     ':'
+  0373'   C2 0381'                      JNZ     PF_ND
+  0376'   7E                            MOV     A,M
+  0377'   CD 035E'                      CALL    UPCASE
+  037A'   D6 40                         SUI     '@'             ; 'A'->1, 'B'->2, ...
+  037C'   23                            INX     H
+	MACRO-80 3.44	09-Dec-81	PAGE	1-14
+
+
+  037D'   23                            INX     H
+  037E'   C3 0382'                      JMP     PF_DS
+  0381'                         PF_ND:
+  0381'   AF                            XRA     A
+  0382'                         PF_DS:
+  0382'   D1                            POP     D               ; DE = FCB base
+  0383'   12                            STAX    D               ; FCB_DR
+  0384'   13                            INX     D               ; -> FCB_FN
+  0385'   06 08                         MVI     B,8
+  0387'   CD 039F'                      CALL    PFFLD           ; name (8)
+  038A'   7E                            MOV     A,M
+  038B'   FE 2E                         CPI     '.'
+  038D'   C2 0391'                      JNZ     PF_NOE
+  0390'   23                            INX     H               ; skip the '.'
+  0391'                         PF_NOE:
+  0391'   06 03                         MVI     B,3
+  0393'   CD 039F'                      CALL    PFFLD           ; ext (3); DE now at FCB_EX
+  0396'   AF                            XRA     A
+  0397'   12                            STAX    D               ; EX
+  0398'   13                            INX     D
+  0399'   12                            STAX    D               ; S1
+  039A'   13                            INX     D
+  039B'   12                            STAX    D               ; S2
+  039C'   13                            INX     D
+  039D'   12                            STAX    D               ; RC
+  039E'   C9                            RET
+                                
+                                ;------------------------------------------------------------
+                                ; PFFLD - fill a B-wide FCB field at [DE] from [HL], upcasing, until a
+                                ; terminator or '.'; space-pad the rest; drop overflow source chars.
+                                ; Exit: HL at the terminator or '.', DE past the field.
+                                ;------------------------------------------------------------
+  039F'                         PFFLD:
+  039F'   7E                            MOV     A,M
+  03A0'   CD 0367'                      CALL    PFEND
+  03A3'   CA 03C1'                      JZ      PFF_PAD
+  03A6'   FE 2E                         CPI     '.'
+  03A8'   CA 03C1'                      JZ      PFF_PAD
+  03AB'   CD 035E'                      CALL    UPCASE
+  03AE'   12                            STAX    D
+  03AF'   23                            INX     H
+  03B0'   13                            INX     D
+  03B1'   05                            DCR     B
+  03B2'   C2 039F'                      JNZ     PFFLD
+  03B5'                         PFF_OV:                         ; field full: skip any remaining name/ext chars
+  03B5'   7E                            MOV     A,M
+  03B6'   CD 0367'                      CALL    PFEND
+  03B9'   C8                            RZ
+  03BA'   FE 2E                         CPI     '.'
+  03BC'   C8                            RZ
+  03BD'   23                            INX     H
+  03BE'   C3 03B5'                      JMP     PFF_OV
+  03C1'                         PFF_PAD:
+  03C1'   78                            MOV     A,B
+  03C2'   B7                            ORA     A
+  03C3'   C8                            RZ
+	MACRO-80 3.44	09-Dec-81	PAGE	1-15
+
+
+  03C4'   3E 20                         MVI     A,' '
+  03C6'   12                            STAX    D
+  03C7'   13                            INX     D
+  03C8'   05                            DCR     B
+  03C9'   C3 03C1'                      JMP     PFF_PAD
+                                
+                                ;------------------------------------------------------------
+                                ; EXKW - compare the typed ex line (EXBUF) against a NUL-terminated keyword.
+                                ; Entry: HL = keyword address.  Exit: Z set if EXBUF starts with the keyword.
+                                ; Clobbers A, B, D, E, H, L.
+                                ;------------------------------------------------------------
+  03CC'                         EXKW:
+  03CC'   11 0000*                      LXI     D,EXBUF
+  03CF'                         EXKW_LP:
+  03CF'   7E                            MOV     A,M             ; keyword char
+  03D0'   B7                            ORA     A
+  03D1'   C8                            RZ                      ; reached NUL -> full match (Z set)
+  03D2'   1A                            LDAX    D               ; typed char
+  03D3'   BE                            CMP     M               ; typed vs keyword
+  03D4'   C0                            RNZ                     ; mismatch (Z clear)
+  03D5'   23                            INX     H
+  03D6'   13                            INX     D
+  03D7'   C3 03CF'                      JMP     EXKW_LP
+                                
+                                ;------------------------------------------------------------
+                                ; EX_STAT - ':stat' diagnostics on the status row.  Now that editing is
+                                ; RAM-only, the old paging fields (paged=/before=) are always 0 and the
+                                ; line/col are already on ^G, so :stat reports what is still useful for
+                                ; verifying the build and the buffer:
+                                ;   built <TS>  buf=<resident bytes>  free=<gap bytes>  lines=<total>
+                                ; <TS> is the assembly timestamp (BLDTS, regenerated by build_vi.py every
+                                ; build) so the running binary can be confirmed at a glance.  Ex commands
+                                ; skip the redraw (EX_FIN), so the message survives until the next update.
+                                ;------------------------------------------------------------
+  03DA'                         EX_STAT:
+  03DA'   CD 0000*                      CALL    STATCLR         ; position at status row col 1, clear it
+  03DD'   11 0000*                      LXI     D,DGM_BLT       ; 'built '
+  03E0'   CD 0000*                      CALL    OUTSTR
+  03E3'   11 0000*                      LXI     D,BLDTS         ; assembly timestamp (INCLUDE VIBLD.INC)
+  03E6'   CD 0000*                      CALL    OUTSTR
+  03E9'   11 0000*                      LXI     D,DGM_BUF       ; '  buf='   (resident text bytes)
+  03EC'   CD 0000*                      CALL    OUTSTR
+  03EF'   3E 08                         MVI     A,BD_TXEND
+  03F1'   CD 0000*                      CALL    GBLDHW          ; HL = TXEND
+  03F4'   CD 0000*                      CALL    OUTN16
+  03F7'   11 0000*                      LXI     D,DGM_FREE      ; ' free='   (= BD_BSIZE - BD_TXEND = the gap)
+  03FA'   CD 0000*                      CALL    OUTSTR
+  03FD'   3E 08                         MVI     A,BD_TXEND
+  03FF'   CD 0000*                      CALL    GBLDHW
+  0402'   EB                            XCHG                    ; DE = TXEND
+  0403'   3E 02                         MVI     A,BD_BSIZE
+  0405'   CD 0000*                      CALL    GBLDHW          ; HL = BSIZE
+  0408'   CD 04E5'                      CALL    SBHLDE          ; HL = HL - DE
+  040B'   CD 0000*                      CALL    OUTN16
+  040E'   11 0000*                      LXI     D,DGM_LNS       ; ' lines='  (total line count)
+  0411'   CD 0000*                      CALL    OUTSTR
+	MACRO-80 3.44	09-Dec-81	PAGE	1-16
+
+
+  0414'   CD 0000*                      CALL    GBNLNS          ; HL = total lines; CY set if unknown
+  0417'   DA 041D'                      JC      EXST_FIN
+  041A'   CD 0000*                      CALL    OUTN16
+  041D'                         EXST_FIN:
+  041D'   C3 04A7'                      JMP     EX_FIN
+  0420'                         EX_Q:
+                                        ; q!  -> unconditional quit
+  0420'   3A 0000*                      LDA     EXLEN
+  0423'   FE 02                         CPI     2
+  0425'   DA 0430'                      JC      EX_QCHK
+  0428'   3A 0001*                      LDA     EXBUF+1
+  042B'   FE 21                         CPI     '!'
+  042D'   CA 0000*                      JZ      VIQUIT
+  0430'                         EX_QCHK:
+                                        ; refuse if modified
+  0430'   3E 14                         MVI     A,BD_MODIF
+  0432'   CD 0000*                      CALL    BDFLD
+  0435'   7E                            MOV     A,M
+  0436'   B7                            ORA     A
+  0437'   CA 0000*                      JZ      VIQUIT
+  043A'   11 0000*                      LXI     D,EMODF
+  043D'   C3 04A4'                      JMP     EXMSG
+  0440'                         EX_W:
+                                        ; :w | :wq | :w filename | :wq filename
+  0440'   21 0001*                      LXI     H,EXBUF+1       ; past the 'w'
+  0443'   AF                            XRA     A
+  0444'   32 0000*                      STA     WWANTQ
+  0447'   7E                            MOV     A,M
+  0448'   FE 71                         CPI     'q'             ; optional 'q' suffix (wq)
+  044A'   C2 0453'                      JNZ     EW_NOQ
+  044D'   3E 01                         MVI     A,1
+  044F'   32 0000*                      STA     WWANTQ
+  0452'   23                            INX     H               ; skip 'q'
+  0453'                         EW_NOQ:
+  0453'   CD 034B'                      CALL    SKIPWS          ; HL -> argument; A = first char (0 if none)
+  0456'   B7                            ORA     A
+  0457'   CA 0486'                      JZ      EW_CUR          ; no filename -> save the current target
+                                        ; --- :w filename : write the buffer to a named file ---
+                                        ; FISAVE (RAM-only) reads R1/R2 directly, so the cursor is preserved; we
+                                        ; only need to swap OUTFCB to the named file and restore it after.
+  045A'   E5                            PUSH    H               ; save the filename pointer
+  045B'   21 0000*                      LXI     H,OUTFCB
+  045E'   11 0000*                      LXI     D,FCBSV
+  0461'   CD 0353'                      CALL    CPFCB           ; FCBSV = OUTFCB  (save the real target)
+  0464'   E1                            POP     H               ; HL = filename
+  0465'   11 0000*                      LXI     D,OUTFCB
+  0468'   CD 036D'                      CALL    PARSEFN         ; OUTFCB = parsed name (the save message reads it)
+  046B'   3E 01                         MVI     A,1
+  046D'   CD 0240'                      CALL    STSAVE          ; '"NAME" writing NNNL, NNNB'
+  0470'   CD 0000*                      CALL    FISAVE          ; write the buffer to OUTFCB; A = 0 ok
+  0473'   32 0000*                      STA     SVERR
+  0476'   AF                            XRA     A
+  0477'   CD 0240'                      CALL    STSAVE          ; '"NAME" NNNL, NNNB written'
+  047A'   21 0000*                      LXI     H,FCBSV         ; save-as does NOT clear the modified flag (vi)
+  047D'   11 0000*                      LXI     D,OUTFCB
+  0480'   CD 0353'                      CALL    CPFCB           ; restore the real OUTFCB
+	MACRO-80 3.44	09-Dec-81	PAGE	1-17
+
+
+  0483'   C3 0489'                      JMP     EW_QCHK
+  0486'                         EW_CUR:
+  0486'   CD 04EC'                      CALL    DOSAVE
+  0489'                         EW_QCHK:
+                                        ; quit afterwards only for :wq, and only if the save succeeded
+  0489'   3A 0000*                      LDA     WWANTQ
+  048C'   B7                            ORA     A
+  048D'   CA 04A7'                      JZ      EX_FIN
+  0490'   3A 0000*                      LDA     SVERR
+  0493'   B7                            ORA     A
+  0494'   CA 0000*                      JZ      VIQUIT
+  0497'   C3 04A7'                      JMP     EX_FIN
+  049A'                         EX_WQ:
+  049A'   CD 04EC'                      CALL    DOSAVE
+  049D'   3A 0000*                      LDA     SVERR
+  04A0'   B7                            ORA     A
+  04A1'   CA 0000*                      JZ      VIQUIT
+  04A4'   CD 0000*              EXMSG:  CALL    STATMSG         ; DE = message; fall through to EX_FIN (RET)
+  04A7'                         EX_FIN:
+                                        ; ex commands here don't change the edit area, so no full redraw -- that
+                                        ; would erase the status message just written (e.g. "File is read only").
+                                        ; STATCLR already cleared the ':' prompt; the cursor returns via CURPOS.
+  04A7'   C9                            RET
+                                
+                                ;------------------------------------------------------------
+                                ; Small shared helpers (factored from repeated inline sequences to shrink the
+                                ; image; each adds one CALL/RET of overhead -- a deliberate size-for-speed
+                                ; trade).  None changes the register contract of the code it replaced.
+                                ;------------------------------------------------------------
+  04A8'   3E 0E                 GBCSOF: MVI     A,BD_CSOFF      ; HL = current cursor byte offset
+  04AA'   CD 0000*                      CALL    GBLDHW
+  04AD'   C9                            RET
+  04AE'                         STATHOME:                       ; clear the status row and home the cursor to it
+  04AE'   CD 0000*                      CALL    STATCLR
+  04B1'   3A 0000*                      LDA     NSTAT
+  04B4'   57                            MOV     D,A
+  04B5'   1E 01                         MVI     E,1
+  04B7'   CD 0000*                      CALL    GOTOXY
+  04BA'   C9                            RET
+  04BB'   CD 0000*              PKEOL:  CALL    GBPKRT          ; A = byte right of the cursor, then fall through
+  04BE'   FE FF                 ISEOL:  CPI     0FFH            ; Z set if A is a line end (EOF / LF / CR); A kept
+  04C0'   C8                            RZ
+  04C1'   FE 0A                         CPI     LF
+  04C3'   C8                            RZ
+  04C4'   FE 0D                         CPI     CR
+  04C6'   C9                            RET
+  04C7'   CD 0000*              PKRTF:  CALL    GBPKRT          ; A = byte right of the cursor
+  04CA'   FE FF                         CPI     0FFH            ; Z set if at end of buffer (0FFH)
+  04CC'   C9                            RET
+  04CD'   2A 0000*              PGSDLT: LHLD    PGTOP           ; SCRDELTA between PGTOP and the current top line
+  04D0'   EB                            XCHG
+  04D1'   3E 0A                         MVI     A,BD_TOPLN
+  04D3'   CD 0000*                      CALL    GBLDHW
+  04D6'   CD 0000*                      CALL    SCRDELTA
+  04D9'   C9                            RET
+  04DA'   3E 0D                 UINSCL: MVI     A,CR            ; record CR,LF into the undo buffer (UINS1)
+	MACRO-80 3.44	09-Dec-81	PAGE	1-18
+
+
+  04DC'   CD 0000*                      CALL    UINS1
+  04DF'   3E 0A                         MVI     A,LF
+  04E1'   CD 0000*                      CALL    UINS1
+  04E4'   C9                            RET
+  04E5'   7D                    SBHLDE: MOV     A,L             ; HL = HL - DE  (flags = result, as the inline form)
+  04E6'   93                            SUB     E
+  04E7'   6F                            MOV     L,A
+  04E8'   7C                            MOV     A,H
+  04E9'   9A                            SBB     D
+  04EA'   67                            MOV     H,A
+  04EB'   C9                            RET
+                                
+                                ;------------------------------------------------------------
+                                ; DOSAVE - write the file (FISAVE on the current name).  Honors RDONLY.
+                                ; Leaves SVERR = 0 ok / 1 failed.
+                                ;------------------------------------------------------------
+  04EC'                         DOSAVE:
+  04EC'   3A 0000*                      LDA     RDONLY
+  04EF'   B7                            ORA     A
+  04F0'   C2 050A'                      JNZ     DS_RO
+                                        ; "writing" banner first -- the real write is slow on an Altair (the sim
+                                        ; is instant, so it is immediately overwritten by the "written" line).
+  04F3'   3E 01                         MVI     A,1
+  04F5'   CD 0240'                      CALL    STSAVE          ; '"NAME" writing NNNL, NNNB'
+                                        ; FISAVE (RAM-only) reads R1/R2 directly: the cursor/window are untouched,
+                                        ; so no repaint is needed and the status line survives.
+  04F8'   CD 0000*                      CALL    FISAVE          ; A = 0 ok (per VIFILEIO)
+  04FB'   32 0000*                      STA     SVERR
+                                        ; the current file is now on disk -> clear the modified flag (so :q / :e
+                                        ; do not warn about unsaved changes).
+  04FE'   3E 14                         MVI     A,BD_MODIF
+  0500'   CD 0000*                      CALL    BDFLD
+  0503'   36 00                         MVI     M,0
+  0505'   AF                            XRA     A
+  0506'   CD 0240'                      CALL    STSAVE          ; '"NAME" NNNL, NNNB written'
+  0509'   C9                            RET
+  050A'                         DS_RO:
+  050A'   3E 01                         MVI     A,1
+  050C'   32 0000*                      STA     SVERR
+  050F'   11 0000*                      LXI     D,ERDONLY
+  0512'   CD 0000*                      CALL    STATMSG
+  0515'   C9                            RET
+                                
+                                        END
+	MACRO-80 3.44	09-Dec-81	PAGE	S
+
+
+Macros:
+
+Symbols:
+0002 	ACT_CURDN       0004 	ACT_CURLT       0003 	ACT_CURRT       
+0001 	ACT_CURUP       000A 	ACT_DEL         000B 	ACT_ESC         
+0009 	ACT_INS         0006 	ACT_LINEN       0005 	ACT_LINST       
+000B 	ACT_MAX         0008 	ACT_PGDN        0007 	ACT_PGUP        
+01DA*	AUTOSCR         0010*	BCONIN          0501*	BDFLD           
+0005 	BDOS            0002 	BD_BSIZE        0000 	BD_BSTAR        
+000D 	BD_CSCOL        000E 	BD_CSOFF        000C 	BD_CSROW        
+0016 	BD_FNAME        0004 	BD_GAPBG        0006 	BD_GAPEN        
+0014 	BD_MODIF        0010 	BD_MRKBG        0012 	BD_MRKEN        
+0022 	BD_SIZE         0015 	BD_SPARE        000A 	BD_TOPLN        
+0008 	BD_TXEND        0007 	BEL             0001 	BF_CONIN        
+0002 	BF_CONOUT       000B 	BF_CONST        0010 	BF_FCLOSE       
+0013 	BF_FDEL         0016 	BF_FMAKE        000F 	BF_FOPEN        
+0014 	BF_FREAD        0023 	BF_FSIZE        0015 	BF_FWRITE       
+0019 	BF_GETDSK       0009 	BF_PRTSTR       0006 	BF_RAWIO        
+000A 	BF_RDLINE       0021 	BF_READRN       0017 	BF_RENAME       
+001A 	BF_SETDMA       0022 	BF_WRITRN       03E4*	BLDTS           
+0008 	BS              0080 	CMDTAIL         0353'	CPFCB           
+0355'	CPF_L           001A 	CPMEOF          000D 	CR              
+007F 	DEL             005C 	DFTFCB          03DE*	DGM_BLT         
+03EA*	DGM_BUF         03F8*	DGM_FREE        040F*	DGM_LNS         
+0113*	DIRTY           029A'	DORDF           04ECI'	DOSAVE          
+0325'	DRF_BIG         0330'	DRF_NF          0315'	DRF_OK          
+02FF'	DRF_RL          02D9'	DRF_SH          050A'	DS_RO           
+00AC*	EBADCMD         0017 	EDITROW         01CB'	EE_CPN          
+01AE'	EE_FITS         0158'	EE_LOAD         01EB'	EE_MODF         
+013D'	EE_NOB          01F1'	EE_NONM         0201'	EE_NONM2        
+019C'	EE_SHR          01E5'	EE_TOBIG        01B8*	EFNPTR          
+043B*	EMODF           0000 	EM_CMD          0003 	EM_EX           
+0001 	EM_INS          0002 	EM_RPL          0004 	EM_SRCH         
+0202*	ENOFILE         0119*	ENOTFND         0510*	ERDONLY         
+001B 	ESC             01F4 	ESCTMO          01E6*	ETOOBIG         
+0148*	EWANTF          0486'	EW_CUR          0453'	EW_NOQ          
+0489'	EW_QCHK         0441*	EXBUF           03CCI'	EXKW            
+03CF'	EXKW_LP         0421*	EXLEN           0028 	EXMAX           
+04A4I'	EXMSG           011E'	EXR_BIG         0110'	EXR_DON         
+0118'	EXR_NF          0124'	EXR_NONM        0107'	EXR_RSTM        
+041D'	EXST_FIN        0045'	EX_BS           0062'	EX_CAN          
+0065'	EX_DO           012A'	EX_E            04A7I'	EX_FIN          
+003D'	EX_FULL         00B1'	EX_HELP         0420'	EX_Q            
+0430'	EX_QCHK         00B7'	EX_R            000D'	EX_RD           
+00A9*	EX_S            03DAI'	EX_STAT         0083*	EX_SUB          
+0440'	EX_W            049A'	EX_WQ           047B*	FCBSV           
+0020 	FCB_CR          0000 	FCB_DR          000C 	FCB_EX          
+0001 	FCB_FN          0009 	FCB_FT          0021 	FCB_R0          
+0022 	FCB_R1          0023 	FCB_R2          000F 	FCB_RC          
+000D 	FCB_S1          000E 	FCB_S2          0024 	FCB_SIZ         
+04F9*	FISAVE          04A8I'	GBCSOF          0348*	GBINSRT         
+04D4*	GBLDHW          0334*	GBMLNE          033D*	GBMVRT          
+0415*	GBNLNS          04C8*	GBPKRT          0321*	GOTOPOS         
+04B8*	GOTOXY          022E*	GSIZMSG         00B2*	HELPSC          
+0326*	INFCB           0300*	IRGETB          02FD*	IRINIT          
+	MACRO-80 3.44	09-Dec-81	PAGE	S-1
+
+
+04BEI'	ISEOL           0080*	ISRNGC          0001 	KT_ACT          
+0002 	KT_CHAR         0000 	KT_NONE         000A 	LF              
+0104 	LNMAX           00FF 	MAXCOLS         0800 	MINGAP          
+2400 	MINMEM          FFFF 	NO_MARK         04B2*	NSTAT           
+0000 	NUL             0290*	OUTCHR          047E*	OUTFCB          
+041B*	OUTN16          0412*	OUTSTR          036D'	PARSEFN         
+0367'	PFEND           039F'	PFFLD           03B5'	PFF_OV          
+03C1'	PFF_PAD         0382'	PF_DS           0381'	PF_ND           
+0391'	PF_NOE          04CDI'	PGSDLT          04CE*	PGTOP           
+04BBI'	PKEOL           04C7I'	PKRTF           0261'	PRSVNM          
+0266'	PSV_N           0278'	PSV_NE          0289'	PSV_X           
+04ED*	RDONLY          031E*	RDPOS           0080 	RECSIZ          
+01D4*	REINIT          010D*	RMODSV          02E6*	RNEED           
+0333'	RPOS            0340'	RPOSEB          04E5I'	SBHLDE          
+0050 	SCRCOLS         04D7*	SCRDELTA        01DD*	SCRDRAW         
+0018 	SCRROWS         034B'	SKIPWS          04AF*	STATCLR         
+04AEI'	STATHOME        0513*	STATMSG         0018 	STATROW         
+021C'	STCNT           0225'	STC_OK          025B'	STEDIT          
+0207'	STNAMQ          0240'	STSAVE          0252'	STSV_A          
+050D*	SVERR           024A*	SVWRTG          0256*	SVWRTN          
+0009 	TAB             0008 	TABWID          03E8 	UBMAX           
+04E2*	UINS1           04DAI'	UINSCL          035E'	UPCASE          
+0002 	UT_DEL          0001 	UT_INS          0000 	UT_NONE         
+01D7*	VADJ            01FC*	VC_CTRLG        0000I'	VC_EX           
+04A2*	VIQUIT          0000 	WBOOT           048A*	WWANTQ          
+
+
+
+No Fatal error(s)
+
+

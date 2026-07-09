@@ -1,0 +1,1225 @@
+	MACRO-80 3.44	09-Dec-81	PAGE	1
+
+
+                                ;============================================================
+                                ; FILE:    VICMDSCH.MAC
+                                ; PROJECT: VIEDIT (viedit/)
+                                ; MODULE:  find-char (f F t T ; ,), window/word search, fast literal search, %
+                                ;------------------------------------------------------------
+                                ; Split out of VICMD.MAC -- see DESIGN.md / build_vi.py link order.
+                                ;============================================================
+                         C              INCLUDE VI.INC
+                         C      ;============================================================
+                         C      ; FILE:    VI.INC
+                         C      ; PROJECT: VIEDIT -- vi-style CP/M editor (clean-foundation rebuild; built
+                         C      ;          in the viedit/ directory, produces VIEDIT.COM)
+                         C      ; CPU:     Intel 8080 (strict -- no Z80 extensions)
+                         C      ; ASSEMBLER: Microsoft M80
+                         C      ;------------------------------------------------------------
+                         C      ; Shared equates for all VIEDIT modules. INCLUDE first in every .MAC.
+                         C      ; See DESIGN.md for the architecture.
+                         C      ;
+                         C      ; MODULES (link order):
+                         C      ;   VI.MAC       entry, TPA sizing, main loop, terminal autodetect, globals
+                         C      ;   VISCREEN.MAC VT100 output, screen redraw
+                         C      ;   VIKEY.MAC    key decoder
+                         C      ;   VIBUF.MAC    gap buffer text engine (verbatim CRLF storage)
+                         C      ;   VIWIN.MAC    in-RAM line-navigation primitives
+                         C      ;   VIFILEIO.MAC load (block copy), save (stream + ^Z pad)
+                         C      ;   VICMD.MAC    command dispatch + motions
+                         C      ;   VICMDOPS.MAC operators d/c/y, insert/replace handlers
+                         C      ;   VICMDEXC.MAC ex command line (:), :r/:w/:e/:stat
+                         C      ;   VICMDSCH.MAC find-char (f F t T), /?nN, *#, fast search, %
+                         C      ;   VICMDUND.MAC undo (u), repeat (.), shift (>> <<), marks
+                         C      ;   VICMDSUB.MAC ex substitute (:s)
+                         C      ;   VICMDDAT.MAC shared data: vars, messages, CMDTAB/ACTTAB, BLDTS
+                         C      ;   VIEND.MAC    BMDEND marker (linked last)
+                         C      ; VICMD was split by feature so each source file stays editable on the CP/M box
+                         C      ; (<= ~44 KB) and the single L80 command fits CP/M's ~127-char console line.
+                         C      ;============================================================
+                         C      
+                         C      ;------------------------------------------------------------
+                         C      ; CP/M SYSTEM ADDRESSES
+                         C      ;------------------------------------------------------------
+  0005                   C      BDOS    EQU     0005H           ; BDOS entry point
+  0000                   C      WBOOT   EQU     0000H           ; warm boot / exit to CP/M
+  005C                   C      DFTFCB  EQU     005CH           ; default FCB (command argument 1)
+  0080                   C      CMDTAIL EQU     0080H           ; command tail / default DMA
+                         C      
+                         C      ;------------------------------------------------------------
+                         C      ; BDOS FUNCTION NUMBERS
+                         C      ;------------------------------------------------------------
+  0001                   C      BF_CONIN  EQU   1               ; console input (blocking)
+  0002                   C      BF_CONOUT EQU   2               ; console output: E = char
+  0006                   C      BF_RAWIO  EQU   6               ; direct console I/O
+  0009                   C      BF_PRTSTR EQU   9               ; print $-terminated string: DE = addr
+  000A                   C      BF_RDLINE EQU   10              ; buffered console line input
+  000B                   C      BF_CONST  EQU   11              ; console status
+  000F                   C      BF_FOPEN  EQU   15              ; open file: DE=FCB -> A=FFH if not found
+  0010                   C      BF_FCLOSE EQU   16              ; close file: DE=FCB
+	MACRO-80 3.44	09-Dec-81	PAGE	1-1
+
+
+  0013                   C      BF_FDEL   EQU   19              ; delete file: DE=FCB
+  0014                   C      BF_FREAD  EQU   20              ; sequential read: DE=FCB -> A=0 ok
+  0015                   C      BF_FWRITE EQU   21              ; sequential write: DE=FCB -> A=0 ok
+  0016                   C      BF_FMAKE  EQU   22              ; create file: DE=FCB -> A=FFH if dir full
+  0017                   C      BF_RENAME EQU   23              ; rename: DE=FCB pair [old 0..15][new 16..31]
+  0019                   C      BF_GETDSK EQU   25              ; get current disk -> A (0=A, 1=B, ...)
+  001A                   C      BF_SETDMA EQU   26              ; set DMA address: DE=addr
+  0021                   C      BF_READRN EQU   33              ; random read:  DE=FCB (r0/r1/r2 = record)
+  0022                   C      BF_WRITRN EQU   34              ; random write: DE=FCB
+  0023                   C      BF_FSIZE  EQU   35              ; compute file size -> FCB r0/r1/r2 = #records
+                         C      
+                         C      ;------------------------------------------------------------
+                         C      ; ASCII AND CP/M CONTROL CODES
+                         C      ;------------------------------------------------------------
+  0000                   C      NUL     EQU     00H             ; null (OUTSTR terminator)
+  0007                   C      BEL     EQU     07H             ; bell
+  0008                   C      BS      EQU     08H             ; backspace (Ctrl-H)
+  0009                   C      TAB     EQU     09H             ; horizontal tab
+  000A                   C      LF      EQU     0AH             ; line feed  -- the line TERMINATOR
+  000D                   C      CR      EQU     0DH             ; carriage return -- decoration before LF
+  001B                   C      ESC     EQU     1BH             ; escape
+  007F                   C      DEL     EQU     7FH             ; rubout / delete
+  001A                   C      CPMEOF  EQU     1AH             ; CP/M end-of-file marker (Ctrl-Z)
+                         C      
+                         C      ;------------------------------------------------------------
+                         C      ; STORAGE MODEL -- VERBATIM (see DESIGN.md D1)
+                         C      ;
+                         C      ; The buffer stores file bytes EXACTLY as on disk: CR, LF, ^Z, all of it.
+                         C      ; No transform on load or save (block I/O).
+                         C      ;
+                         C      ; THE LINE-ENDING INVARIANT (the single rule that makes verbatim safe):
+                         C      ;   * LF terminates a line.
+                         C      ;   * A CR immediately before that LF is part of the line break: never
+                         C      ;     displayed; the cursor crosses the whole CR,LF (or a bare LF) as ONE
+                         C      ;     unit and is NEVER left resting between the CR and the LF.
+                         C      ;   * Any CR not immediately before an LF is an ordinary content byte.
+                         C      ;   * ^Z marks logical end-of-text.
+                         C      ; Enforced by GBMVRT/GBMVLT (cross CRLF atomically); every other primitive
+                         C      ; relies on the cursor never being mid-pair.
+                         C      ;------------------------------------------------------------
+                         C      
+                         C      ;------------------------------------------------------------
+                         C      ; SCREEN LAYOUT (VT100 / ANSI) -- defaults; runtime-configurable later
+                         C      ;------------------------------------------------------------
+  0018                   C      SCRROWS EQU     24              ; terminal rows
+  0050                   C      SCRCOLS EQU     80              ; terminal columns
+  0017                   C      EDITROW EQU     23              ; edit-area rows (1..EDITROW)
+  0018                   C      STATROW EQU     24              ; status / ex / ^G row
+  00FF                   C      MAXCOLS EQU     255             ; max content bytes per displayed line
+                         C                                      ; (255 = the 1-byte cursor-column ceiling;
+                         C                                      ;  longer lines warned at load -- D7)
+  0008                   C      TABWID  EQU     8               ; tab stop interval
+  0104                   C      LNMAX   EQU     260             ; INRDLN line-buffer cap (MAXCOLS + CRLF + slack)
+                         C      
+                         C      ;------------------------------------------------------------
+                         C      ; BUFFER DESCRIPTOR FIELD OFFSETS (BD_xxx)
+	MACRO-80 3.44	09-Dec-81	PAGE	1-2
+
+
+                         C      ;
+                         C      ; One descriptor for the active buffer. CURBDP -> active descriptor.
+                         C      ; BDFLD: A = BD_xxx offset -> HL = field address.
+                         C      ;
+                         C      ;   R1:  base .. base+GAPBG-1        (text before cursor)
+                         C      ;   Gap: base+GAPBG .. base+GAPEN-1
+                         C      ;   R2:  base+GAPEN .. base+BSIZE-1  (text at/after cursor)
+                         C      ;   Char under cursor = R2[0] = byte at base+GAPEN.
+                         C      ;   BD_CSOFF == BD_GAPBG always.
+                         C      ;------------------------------------------------------------
+  0000                   C      BD_BSTAR EQU    0               ; (2) buffer base address
+  0002                   C      BD_BSIZE EQU    2               ; (2) buffer capacity in bytes
+  0004                   C      BD_GAPBG EQU    4               ; (2) gap start offset (= CSOFF)
+  0006                   C      BD_GAPEN EQU    6               ; (2) gap end offset (R2 head)
+  0008                   C      BD_TXEND EQU    8               ; (2) logical text length (R1+R2)
+  000A                   C      BD_TOPLN EQU    10              ; (2) top-of-screen line (window-relative, 0-based)
+  000C                   C      BD_CSROW EQU    12              ; (1) cursor screen row 0-based
+  000D                   C      BD_CSCOL EQU    13              ; (1) cursor byte column 0-based
+  000E                   C      BD_CSOFF EQU    14              ; (2) cursor byte offset (= BD_GAPBG)
+  0010                   C      BD_MRKBG EQU    16              ; (2) visual mark start (NO_MARK = unset)
+  0012                   C      BD_MRKEN EQU    18              ; (2) visual mark end   (NO_MARK = unset)
+  0014                   C      BD_MODIF EQU    20              ; (1) 1 = unsaved changes
+  0015                   C      BD_SPARE EQU    21              ; (1) reserved
+  0016                   C      BD_FNAME EQU    22              ; (12) drive(1) + name(8) + ext(3)
+  0022                   C      BD_SIZE  EQU    34              ; bytes per descriptor
+                         C      
+                         C      ;------------------------------------------------------------
+                         C      ; MEMORY / GAP CONSTANTS
+                         C      ;------------------------------------------------------------
+  2400                   C      MINMEM  EQU     9*1024          ; minimum gap buffer to run
+  0800                   C      MINGAP  EQU     0800H           ; gap kept free for editing headroom
+  FFFF                   C      NO_MARK EQU     0FFFFH          ; BD_MRKBG/BD_MRKEN sentinel
+                         C      
+                         C      ;------------------------------------------------------------
+                         C      ; FCB FIELD OFFSETS
+                         C      ;------------------------------------------------------------
+  0000                   C      FCB_DR  EQU     0               ; drive byte (0 = current)
+  0001                   C      FCB_FN  EQU     1               ; filename, 8 bytes
+  0009                   C      FCB_FT  EQU     9               ; extension, 3 bytes
+  000C                   C      FCB_EX  EQU     12              ; extent number
+  000D                   C      FCB_S1  EQU     13              ; bytes in last record
+  000E                   C      FCB_S2  EQU     14              ; extent high
+  000F                   C      FCB_RC  EQU     15              ; record count
+  0020                   C      FCB_CR  EQU     32              ; current record
+  0021                   C      FCB_R0  EQU     33              ; random record lo
+  0022                   C      FCB_R1  EQU     34              ; random record mid
+  0023                   C      FCB_R2  EQU     35              ; random record hi
+  0024                   C      FCB_SIZ EQU     36              ; total FCB size
+                         C      
+  0080                   C      RECSIZ  EQU     128             ; CP/M DMA record size
+                         C      
+                         C      ;------------------------------------------------------------
+                         C      ; EDITOR MODE CONSTANTS (EDMODE) -- used from Phase 4 on
+                         C      ;------------------------------------------------------------
+  0000                   C      EM_CMD  EQU     0               ; command mode (default)
+  0001                   C      EM_INS  EQU     1               ; insert mode
+	MACRO-80 3.44	09-Dec-81	PAGE	1-3
+
+
+  0002                   C      EM_RPL  EQU     2               ; replace mode
+  0003                   C      EM_EX   EQU     3               ; ex command line
+  0004                   C      EM_SRCH EQU     4               ; search entry
+                         C      
+  0028                   C      EXMAX   EQU     40              ; max chars on the ':' ex command line (EXBUF cap).
+                         C                                      ; Shared: EXBUF (VICMDDAT) is DS EXMAX+1, the ex
+                         C                                      ; reader (VICMDEXC) caps input at EXMAX.
+                         C      
+                         C      ;------------------------------------------------------------
+                         C      ; KEY DECODER -- GETKEY return types (B register) and action codes
+                         C      ; (C register when B = KT_ACT).  See VIKEY.MAC.
+                         C      ;------------------------------------------------------------
+  0000                   C      KT_NONE EQU     0               ; no key (unrecognised ESC sequence, discarded)
+  0001                   C      KT_ACT  EQU     1               ; C = ACT_xxx action code
+  0002                   C      KT_CHAR EQU     2               ; C = ASCII character (printable or control)
+                         C      
+  0001                   C      ACT_CURUP EQU   1               ; cursor up    (ESC[A / ESC OA)
+  0002                   C      ACT_CURDN EQU   2               ; cursor down  (ESC[B / ESC OB)
+  0003                   C      ACT_CURRT EQU   3               ; cursor right (ESC[C / ESC OC)
+  0004                   C      ACT_CURLT EQU   4               ; cursor left  (ESC[D / ESC OD)
+  0005                   C      ACT_LINST EQU   5               ; Home / line start (ESC[H / ESC[1~)
+  0006                   C      ACT_LINEN EQU   6               ; End  / line end   (ESC[F / ESC[4~)
+  0007                   C      ACT_PGUP  EQU   7               ; page up   (ESC[5~)
+  0008                   C      ACT_PGDN  EQU   8               ; page down (ESC[6~)
+  0009                   C      ACT_INS   EQU   9               ; Insert key (ESC[2~)
+  000A                   C      ACT_DEL   EQU   10              ; Delete key (ESC[3~)
+  000B                   C      ACT_ESC   EQU   11              ; lone ESC (after timeout)
+  000B                   C      ACT_MAX   EQU   11              ; highest defined action code
+                         C      
+  01F4                   C      ESCTMO  EQU     500             ; polls before a lone ESC is confirmed
+                         C      
+                         C      ;------------------------------------------------------------
+                         C      ; UNDO record type codes (UNDOTYP) + capacity.  Shared so the undo engine
+                         C      ; and its callers in other modules agree on the constants.  See VICMDUND.
+                         C      ;------------------------------------------------------------
+  0000                   C      UT_NONE EQU     0               ; no recorded change (undo is a no-op)
+  0001                   C      UT_INS  EQU     1               ; text was inserted -> undo deletes it
+  0002                   C      UT_DEL  EQU     2               ; text was deleted  -> undo reinserts it
+  03E8                   C      UBMAX   EQU     1000            ; max bytes recordable in UNDOBUF (< its DS size)
+                                        PUBLIC  VCBIGF, VCBIGN, VCBIGT, VC_COMMA, VC_F, VC_HASH
+                                        PUBLIC  VC_N, VC_PCT, VC_QM, VC_SEMI, VC_SLASH, VC_STAR
+                                        PUBLIC  VC_TT
+                                        EXTRN   BCONIN, FCCHR, FCDIR, FCSAV, FCTYP, GBCSOF
+                                        EXTRN   GBLDHW, GBMVLT, GBMVRT, GBPKLT, GBPKRT, GCLR
+                                        EXTRN   GOTOPOS, LBJ, OUTCHR, PDECC, PDEPTH, PDIR
+                                        EXTRN   PINCC, PKRTF, PSP, RDPCH, SBHLDE, SCANP
+                                        EXTRN   SCBASE, SCGAPB, SCR1E, SCR2E, SCR2S, SCTXE
+                                        EXTRN   SETDRTY, SHITBOT, SHITTOP, SNOTPFX, SRCBUF, SRCDIR
+                                        EXTRN   SRCH0, SRCLEN, STARLEN, STARSAV, STARWP, STATBUF
+                                        EXTRN   STATCLR, STATHOME, STATMSG, SWRAPF, WSTART
+  0000'                                 CSEG
+                                ;============================================================
+                                ; f{c} F{c} t{c} T{c} ; , - find a char on the current line.
+                                ;   f/F land ON the char; t/T land just before/after it.  FCDIR 1=fwd FFh=bck;
+                                ;   FCTYP 0 = f/F, 1 = t/T.  ; repeats, , repeats in the opposite direction.
+                                ;============================================================
+	MACRO-80 3.44	09-Dec-81	PAGE	1-4
+
+
+  0000'   3E 01                 VC_F:   MVI     A,1
+  0002'   32 0000*                      STA     FCDIR
+  0005'   AF                            XRA     A
+  0006'   32 0000*                      STA     FCTYP
+  0009'   C3 002F'                      JMP     FREAD
+  000C'                         VCBIGF:
+  000C'   3E FF                         MVI     A,0FFH
+  000E'   32 0000*                      STA     FCDIR
+  0011'   AF                            XRA     A
+  0012'   32 0000*                      STA     FCTYP
+  0015'   C3 002F'                      JMP     FREAD
+  0018'   3E 01                 VC_TT:  MVI     A,1
+  001A'   32 0000*                      STA     FCDIR
+  001D'   3E 01                         MVI     A,1
+  001F'   32 0000*                      STA     FCTYP
+  0022'   C3 002F'                      JMP     FREAD
+  0025'                         VCBIGT:
+  0025'   3E FF                         MVI     A,0FFH
+  0027'   32 0000*                      STA     FCDIR
+  002A'   3E 01                         MVI     A,1
+  002C'   32 0000*                      STA     FCTYP
+  002F'                         FREAD:                          ; read and remember the target char
+  002F'   CD 0000*                      CALL    BCONIN
+  0032'   32 0000*                      STA     FCCHR
+  0035'   C3 0058'                      JMP     FCEXE
+  0038'                         VC_SEMI:                        ; repeat last f/F/t/T as-is
+  0038'   C3 0058'                      JMP     FCEXE
+  003B'                         VC_COMMA:                       ; repeat in the opposite direction (one-shot)
+  003B'   CD 0044'                      CALL    FLIPDIR
+  003E'   CD 0058'                      CALL    FCEXE
+  0041'   C3 0044'                      JMP     FLIPDIR
+                                
+  0044'                         FLIPDIR:
+  0044'   3A 0000*                      LDA     FCDIR
+  0047'   FE 01                         CPI     1
+  0049'   C2 0052'                      JNZ     FD_F
+  004C'   3E FF                         MVI     A,0FFH
+  004E'   32 0000*                      STA     FCDIR
+  0051'   C9                            RET
+  0052'   3E 01                 FD_F:   MVI     A,1
+  0054'   32 0000*                      STA     FCDIR
+  0057'   C9                            RET
+                                
+  0058'                         FCEXE:
+  0058'   CD 0000*                      CALL    GBCSOF          ; HL = cursor byte offset
+  005B'   22 0000*                      SHLD    FCSAV           ; save for restore on a miss
+  005E'   3A 0000*                      LDA     FCDIR
+  0061'   FE 01                         CPI     1
+  0063'   CA 008E'                      JZ      FC_FWD
+                                ;--- backward (F / T) ---
+  0066'                         FCB_LP:
+  0066'   CD 0000*                      CALL    GBPKLT
+  0069'   FE FF                         CPI     0FFH
+  006B'   CA 00C8'                      JZ      FC_FAIL         ; start of buffer
+  006E'   FE 0A                         CPI     LF
+  0070'   CA 00C8'                      JZ      FC_FAIL         ; reached start of line
+	MACRO-80 3.44	09-Dec-81	PAGE	1-5
+
+
+  0073'   CD 0000*                      CALL    GBMVLT
+  0076'   CD 0000*                      CALL    GBPKRT          ; char now under the cursor
+  0079'   47                            MOV     B,A
+  007A'   3A 0000*                      LDA     FCCHR
+  007D'   B8                            CMP     B
+  007E'   C2 0066'                      JNZ     FCB_LP
+                                        ; hit
+  0081'   3A 0000*                      LDA     FCTYP
+  0084'   B7                            ORA     A
+  0085'   CA 00C5'                      JZ      FC_DONE         ; F: land on the char
+  0088'   CD 0000*                      CALL    GBMVRT          ; T: land just after it
+  008B'   C3 00C5'                      JMP     FC_DONE
+                                ;--- forward (f / t) ---
+  008E'                         FC_FWD:
+  008E'                         FCF_LP:
+  008E'   CD 0000*                      CALL    PKRTF           ; A = byte right of cursor; Z if EOF
+  0091'   CA 00C8'                      JZ      FC_FAIL
+  0094'   FE 0A                         CPI     LF
+  0096'   CA 00C8'                      JZ      FC_FAIL
+  0099'   FE 0D                         CPI     CR
+  009B'   CA 00C8'                      JZ      FC_FAIL
+  009E'   CD 0000*                      CALL    GBMVRT
+  00A1'   CD 0000*                      CALL    GBPKRT          ; char now under the cursor
+  00A4'   FE FF                         CPI     0FFH
+  00A6'   CA 00C8'                      JZ      FC_FAIL
+  00A9'   FE 0A                         CPI     LF
+  00AB'   CA 00C8'                      JZ      FC_FAIL
+  00AE'   FE 0D                         CPI     CR
+  00B0'   CA 00C8'                      JZ      FC_FAIL
+  00B3'   47                            MOV     B,A
+  00B4'   3A 0000*                      LDA     FCCHR
+  00B7'   B8                            CMP     B
+  00B8'   C2 008E'                      JNZ     FCF_LP
+  00BB'   3A 0000*                      LDA     FCTYP
+  00BE'   B7                            ORA     A
+  00BF'   CA 00C5'                      JZ      FC_DONE         ; f: land on the char
+  00C2'   CD 0000*                      CALL    GBMVLT          ; t: land just before it
+  00C5'                         FC_DONE:
+  00C5'   C3 0000*                      JMP     GCLR
+  00C8'                         FC_FAIL:
+  00C8'   3E 07                         MVI     A,BEL
+  00CA'   CD 0000*                      CALL    OUTCHR
+  00CD'   2A 0000*                      LHLD    FCSAV
+  00D0'   CD 0000*                      CALL    GOTOPOS         ; cursor unchanged on a miss
+  00D3'   C9                            RET
+                                
+                                ;============================================================
+                                ; / ? n N - search the resident window (in-memory) for a literal pattern.
+                                ;   SRCDIR 1 = forward, 0FFh = backward.  Wraps once.  Cursor moves to the
+                                ;   match start; "Pattern not found" otherwise.  (Whole-file search across the
+                                ;   BEFORE/AFTER scratch is a later refinement -- DESIGN section 7.)
+                                ;============================================================
+  00D4'                         VC_SLASH:
+  00D4'   3E 2F                         MVI     A,'/'
+  00D6'   CD 047A'                      CALL    RDPAT
+  00D9'   DA 010A'                      JC      SRCH_CAN
+	MACRO-80 3.44	09-Dec-81	PAGE	1-6
+
+
+  00DC'   3E 01                         MVI     A,1
+  00DE'   32 0000*                      STA     SRCDIR
+  00E1'   C3 0124'                      JMP     DOSRCH
+  00E4'   3E 3F                 VC_QM:  MVI     A,'?'
+  00E6'   CD 047A'                      CALL    RDPAT
+  00E9'   DA 010A'                      JC      SRCH_CAN
+  00EC'   3E FF                         MVI     A,0FFH
+  00EE'   32 0000*                      STA     SRCDIR
+  00F1'   C3 0124'                      JMP     DOSRCH
+  00F4'   3A 0000*              VC_N:   LDA     SRCLEN
+  00F7'   B7                            ORA     A
+  00F8'   C8                            RZ                      ; no prior pattern
+  00F9'   C3 0124'                      JMP     DOSRCH
+  00FC'                         VCBIGN:
+  00FC'   3A 0000*                      LDA     SRCLEN
+  00FF'   B7                            ORA     A
+  0100'   C8                            RZ
+  0101'   CD 0110'                      CALL    FLIPSDIR
+  0104'   CD 0124'                      CALL    DOSRCH
+  0107'   C3 0110'                      JMP     FLIPSDIR        ; restore the stored direction
+  010A'                         SRCH_CAN:
+  010A'   CD 0000*                      CALL    STATCLR
+  010D'   C3 0000*                      JMP     SETDRTY
+                                
+  0110'                         FLIPSDIR:
+  0110'   3A 0000*                      LDA     SRCDIR
+  0113'   FE 01                         CPI     1
+  0115'   C2 011E'                      JNZ     FSD_F
+  0118'   3E FF                         MVI     A,0FFH
+  011A'   32 0000*                      STA     SRCDIR
+  011D'   C9                            RET
+  011E'   3E 01                 FSD_F:  MVI     A,1
+  0120'   32 0000*                      STA     SRCDIR
+  0123'   C9                            RET
+                                
+  0124'                         DOSRCH:
+  0124'   3A 0000*                      LDA     SRCLEN
+  0127'   B7                            ORA     A
+  0128'   C8                            RZ                      ; empty pattern -> no-op
+  0129'   AF                            XRA     A
+  012A'   32 0000*                      STA     SWRAPF          ; assume no wrap until a scan crosses the boundary
+  012D'   CD 013B'                      CALL    SHOWPAT         ; echo "/pattern" / "?pattern" on the status row
+  0130'   3A 0000*                      LDA     SRCDIR
+  0133'   FE 01                         CPI     1
+  0135'   CA 02DF'                      JZ      SRCHFW
+  0138'   C3 0375'                      JMP     SRCHBK
+                                
+                                ;--- SHOWPAT - status row: the prompt char ('/' fwd, '?' bck) + current pattern,
+                                ;    shown via STATMSG so it persists for a cycle (this is the live search echo
+                                ;    and the post-hit "still showing /pattern" of real vi).  Effective SRCDIR is
+                                ;    used, so a reversed N repeat correctly flips '/' <-> '?'.
+  013B'                         SHOWPAT:
+  013B'   21 0000*                      LXI     H,STATBUF
+  013E'   3A 0000*                      LDA     SRCDIR
+  0141'   FE 01                         CPI     1
+  0143'   3E 2F                         MVI     A,'/'
+	MACRO-80 3.44	09-Dec-81	PAGE	1-7
+
+
+  0145'   CA 014A'                      JZ      SP_PC
+  0148'   3E 3F                         MVI     A,'?'
+  014A'   77                    SP_PC:  MOV     M,A
+  014B'   23                            INX     H
+  014C'   C3 014F'                      JMP     APPATZ          ; append SRCBUF[0..SRCLEN), NUL, then STATMSG
+                                
+                                ;--- APPATZ - HL = dest in STATBUF.  Append the SRCLEN-byte pattern from SRCBUF,
+                                ;    terminate with NUL, then show STATBUF on the status row (tail-calls STATMSG).
+  014F'                         APPATZ:
+  014F'   11 0000*                      LXI     D,SRCBUF
+  0152'   3A 0000*                      LDA     SRCLEN
+  0155'   47                            MOV     B,A
+  0156'   78                    APZ_LP: MOV     A,B
+  0157'   B7                            ORA     A
+  0158'   CA 0163'                      JZ      APZ_E
+  015B'   1A                            LDAX    D
+  015C'   77                            MOV     M,A
+  015D'   13                            INX     D
+  015E'   23                            INX     H
+  015F'   05                            DCR     B
+  0160'   C3 0156'                      JMP     APZ_LP
+  0163'   36 00                 APZ_E:  MVI     M,NUL
+  0165'   11 0000*                      LXI     D,STATBUF
+  0168'   C3 0000*                      JMP     STATMSG
+                                
+                                ;--- SCOPYZ - copy the NUL-terminated string at DE into HL.  Stops on (does not
+                                ;    copy) the NUL; returns HL pointing at the slot where the NUL would go.
+  016B'   1A                    SCOPYZ: LDAX    D
+  016C'   B7                            ORA     A
+  016D'   C8                            RZ
+  016E'   77                            MOV     M,A
+  016F'   13                            INX     D
+  0170'   23                            INX     H
+  0171'   C3 016B'                      JMP     SCOPYZ
+                                
+                                ;============================================================
+                                ; * / # - search forward / backward for the word under (or after) the cursor.
+                                ; The word ([A-Za-z0-9_]) is captured into SRCBUF as a literal pattern (no
+                                ; word-boundary anchoring -- our search engine is literal), then the normal
+                                ; forward/backward search runs from the word start (so it lands on the NEXT /
+                                ; PREVIOUS occurrence, wrapping).
+                                ;============================================================
+  0174'                         VC_STAR:
+  0174'   3E 01                         MVI     A,1
+  0176'   32 0000*                      STA     SRCDIR
+  0179'   C3 0181'                      JMP     WRDSCH
+  017C'                         VC_HASH:
+  017C'   3E FF                         MVI     A,0FFH
+  017E'   32 0000*                      STA     SRCDIR
+  0181'                         WRDSCH:
+  0181'   CD 0000*                      CALL    GBCSOF          ; HL = cursor byte offset
+  0184'   22 0000*                      SHLD    STARSAV         ; original cursor (restore if no word found)
+  0187'                         WS_SKIP:                        ; advance to the first word char at/after cursor
+  0187'   CD 0000*                      CALL    PKRTF           ; A = byte right of cursor; Z if EOF
+  018A'   CA 01F0'                      JZ      WS_NONE         ; end of buffer, no word
+  018D'   CD 01FB'                      CALL    ISWORD
+	MACRO-80 3.44	09-Dec-81	PAGE	1-8
+
+
+  0190'   C2 0199'                      JNZ     WS_FOUND
+  0193'   CD 0000*                      CALL    GBMVRT
+  0196'   C3 0187'                      JMP     WS_SKIP
+  0199'                         WS_FOUND:                       ; step left to the start of the word
+  0199'   CD 0000*                      CALL    GBPKLT
+  019C'   CD 01FB'                      CALL    ISWORD
+  019F'   CA 01A8'                      JZ      WS_AT0
+  01A2'   CD 0000*                      CALL    GBMVLT
+  01A5'   C3 0199'                      JMP     WS_FOUND
+  01A8'                         WS_AT0:
+  01A8'   CD 0000*                      CALL    GBCSOF          ; HL = cursor byte offset
+  01AB'   22 0000*                      SHLD    WSTART          ; word-start offset (search resumes here)
+  01AE'   21 0000*                      LXI     H,SRCBUF
+  01B1'   22 0000*                      SHLD    STARWP
+  01B4'   AF                            XRA     A
+  01B5'   32 0000*                      STA     STARLEN
+  01B8'                         WS_CAP:                         ; copy the word into SRCBUF (cursor walks to end)
+  01B8'   CD 0000*                      CALL    GBPKRT
+  01BB'   CD 01FB'                      CALL    ISWORD
+  01BE'   CA 01E1'                      JZ      WS_CAPD
+  01C1'   3A 0000*                      LDA     STARLEN
+  01C4'   FE 28                         CPI     40
+  01C6'   D2 01DB'                      JNC     WS_CAPNX        ; pattern buffer full -> stop appending, keep walking
+  01C9'   CD 0000*                      CALL    GBPKRT
+  01CC'   2A 0000*                      LHLD    STARWP
+  01CF'   77                            MOV     M,A
+  01D0'   23                            INX     H
+  01D1'   22 0000*                      SHLD    STARWP
+  01D4'   3A 0000*                      LDA     STARLEN
+  01D7'   3C                            INR     A
+  01D8'   32 0000*                      STA     STARLEN
+  01DB'                         WS_CAPNX:
+  01DB'   CD 0000*                      CALL    GBMVRT
+  01DE'   C3 01B8'                      JMP     WS_CAP
+  01E1'                         WS_CAPD:
+  01E1'   2A 0000*                      LHLD    WSTART
+  01E4'   CD 0000*                      CALL    GOTOPOS         ; cursor back to the word start
+  01E7'   3A 0000*                      LDA     STARLEN
+  01EA'   32 0000*                      STA     SRCLEN
+  01ED'   C3 0124'                      JMP     DOSRCH
+  01F0'                         WS_NONE:
+  01F0'   2A 0000*                      LHLD    STARSAV
+  01F3'   CD 0000*                      CALL    GOTOPOS         ; no word -> restore the cursor
+  01F6'   3E 07                         MVI     A,BEL
+  01F8'   C3 0000*                      JMP     OUTCHR
+                                
+                                ;--- ISWORD - A = char.  Return A=1 (NZ) if a word char [A-Za-z0-9_], else A=0
+                                ;    (Z).  CY clear.  0FFh (EOB) and CR/LF/space classify as non-word.
+  01FB'                         ISWORD:
+  01FB'   FE 30                         CPI     '0'
+  01FD'   DA 021E'                      JC      ISW_NO
+  0200'   FE 3A                         CPI     '9'+1
+  0202'   DA 0220'                      JC      ISW_YES
+  0205'   FE 41                         CPI     'A'
+  0207'   DA 021E'                      JC      ISW_NO
+  020A'   FE 5B                         CPI     'Z'+1
+	MACRO-80 3.44	09-Dec-81	PAGE	1-9
+
+
+  020C'   DA 0220'                      JC      ISW_YES
+  020F'   FE 5F                         CPI     '_'
+  0211'   CA 0220'                      JZ      ISW_YES
+  0214'   FE 61                         CPI     'a'
+  0216'   DA 021E'                      JC      ISW_NO
+  0219'   FE 7B                         CPI     'z'+1
+  021B'   DA 0220'                      JC      ISW_YES
+  021E'   AF                    ISW_NO: XRA     A               ; not a word char (Z set)
+  021F'   C9                            RET
+  0220'   3E 01                 ISW_YES:MVI     A,1
+  0222'   B7                            ORA     A               ; set flags (NZ)
+  0223'   C9                            RET
+                                
+                                ;============================================================
+                                ; Fast literal search (physical-pointer scan).  The descriptor fields are
+                                ; constant during a search, so SRCHSET caches the two text runs as raw pointers
+                                ; ONCE; the scan then walks memory directly (CMP M / INX H) with a cheap
+                                ; first-byte gate before the full PMATCH compare -- ~40x the old per-byte
+                                ; logical->physical reconversion (LBYTE).  A hit's physical pointer is mapped
+                                ; back to a logical offset (PH2LOG) only on success.
+                                ;   R1 (before gap): [base,  SCR1E)   logical [0, GAPBG)
+                                ;   R2 (at/after):   [SCR2S, SCR2E)   logical [GAPBG, TXEND)
+                                ;============================================================
+  0224'                         SRCHSET:
+  0224'   3E 00                         MVI     A,BD_BSTAR
+  0226'   CD 0000*                      CALL    GBLDHW
+  0229'   22 0000*                      SHLD    SCBASE
+  022C'   3E 04                         MVI     A,BD_GAPBG
+  022E'   CD 0000*                      CALL    GBLDHW
+  0231'   22 0000*                      SHLD    SCGAPB
+  0234'   EB                            XCHG                    ; DE = GAPBG
+  0235'   2A 0000*                      LHLD    SCBASE
+  0238'   19                            DAD     D               ; base + GAPBG
+  0239'   22 0000*                      SHLD    SCR1E
+  023C'   3E 06                         MVI     A,BD_GAPEN
+  023E'   CD 0000*                      CALL    GBLDHW
+  0241'   EB                            XCHG                    ; DE = GAPEN
+  0242'   2A 0000*                      LHLD    SCBASE
+  0245'   19                            DAD     D               ; base + GAPEN = R2 start
+  0246'   22 0000*                      SHLD    SCR2S
+  0249'   3E 08                         MVI     A,BD_TXEND
+  024B'   CD 0000*                      CALL    GBLDHW
+  024E'   22 0000*                      SHLD    SCTXE
+  0251'   EB                            XCHG                    ; DE = TXEND
+  0252'   2A 0000*                      LHLD    SCGAPB
+  0255'   7B                            MOV     A,E
+  0256'   95                            SUB     L
+  0257'   4F                            MOV     C,A
+  0258'   7A                            MOV     A,D
+  0259'   9C                            SBB     H
+  025A'   47                            MOV     B,A             ; BC = TXEND - GAPBG = R2 length
+  025B'   2A 0000*                      LHLD    SCR2S
+  025E'   7D                            MOV     A,L
+  025F'   81                            ADD     C
+  0260'   6F                            MOV     L,A
+  0261'   7C                            MOV     A,H
+	MACRO-80 3.44	09-Dec-81	PAGE	1-10
+
+
+  0262'   88                            ADC     B
+  0263'   67                            MOV     H,A             ; SCR2S + R2len = R2 end
+  0264'   22 0000*                      SHLD    SCR2E
+  0267'   C9                            RET
+                                
+                                ; LOG2PH - DE = logical offset -> HL = physical pointer.  (BC preserved.)
+  0268'                         LOG2PH:
+  0268'   2A 0000*                      LHLD    SCGAPB
+  026B'   7B                            MOV     A,E
+  026C'   95                            SUB     L
+  026D'   7A                            MOV     A,D
+  026E'   9C                            SBB     H
+  026F'   D2 0277'                      JNC     L2P_R2          ; L >= GAPBG -> R2
+  0272'   2A 0000*                      LHLD    SCBASE
+  0275'   19                            DAD     D               ; base + L
+  0276'   C9                            RET
+  0277'                         L2P_R2:
+  0277'   2A 0000*                      LHLD    SCGAPB
+  027A'   EB                            XCHG                    ; HL = L, DE = GAPBG
+  027B'   CD 0000*                      CALL    SBHLDE          ; HL = HL - DE
+  027E'   EB                            XCHG                    ; DE = L - GAPBG
+  027F'   2A 0000*                      LHLD    SCR2S
+  0282'   19                            DAD     D               ; SCR2S + (L - GAPBG)
+  0283'   C9                            RET
+                                
+                                ; PH2LOG - HL = physical pointer -> HL = logical offset.
+  0284'                         PH2LOG:
+  0284'   EB                            XCHG                    ; DE = P
+  0285'   2A 0000*                      LHLD    SCR1E
+  0288'   7B                            MOV     A,E
+  0289'   95                            SUB     L
+  028A'   7A                            MOV     A,D
+  028B'   9C                            SBB     H
+  028C'   D2 0297'                      JNC     P2L_R2          ; P >= SCR1E -> R2
+  028F'   2A 0000*                      LHLD    SCBASE
+  0292'   EB                            XCHG                    ; DE = base, HL = P
+  0293'   CD 0000*                      CALL    SBHLDE          ; HL = HL - DE
+  0296'   C9                            RET
+  0297'                         P2L_R2:
+  0297'   2A 0000*                      LHLD    SCR2S
+  029A'   EB                            XCHG                    ; DE = SCR2S, HL = P
+  029B'   CD 0000*                      CALL    SBHLDE          ; HL = HL - DE
+  029E'   EB                            XCHG                    ; DE = P - SCR2S
+  029F'   2A 0000*                      LHLD    SCGAPB
+  02A2'   19                            DAD     D               ; GAPBG + (P - SCR2S)
+  02A3'   C9                            RET
+                                
+                                ; PMATCH - compare SRCBUF[0..SRCLEN) against the text starting at physical HL,
+                                ; walking the gap (SCR1E -> SCR2S), stopping at SCR2E.  CY clear = match.
+  02A4'                         PMATCH:
+  02A4'   3A 0000*                      LDA     SRCLEN
+  02A7'   47                            MOV     B,A             ; remaining
+  02A8'   11 0000*                      LXI     D,SRCBUF        ; DE = pattern ptr
+  02AB'                         PM_LP:
+  02AB'   78                            MOV     A,B
+  02AC'   B7                            ORA     A
+	MACRO-80 3.44	09-Dec-81	PAGE	1-11
+
+
+  02AD'   CA 02DB'                      JZ      PM_YES
+  02B0'   3A 0000*                      LDA     SCR2E           ; end of text?
+  02B3'   BD                            CMP     L
+  02B4'   C2 02BE'                      JNZ     PM_G
+  02B7'   3A 0001*                      LDA     SCR2E+1
+  02BA'   BC                            CMP     H
+  02BB'   CA 02DD'                      JZ      PM_NO           ; HL == SCR2E -> past end
+  02BE'                         PM_G:
+  02BE'   3A 0000*                      LDA     SCR1E           ; gap jump?
+  02C1'   BD                            CMP     L
+  02C2'   C2 02CF'                      JNZ     PM_RD
+  02C5'   3A 0001*                      LDA     SCR1E+1
+  02C8'   BC                            CMP     H
+  02C9'   C2 02CF'                      JNZ     PM_RD
+  02CC'   2A 0000*                      LHLD    SCR2S
+  02CF'                         PM_RD:
+  02CF'   4E                            MOV     C,M             ; text byte
+  02D0'   1A                            LDAX    D               ; pattern byte
+  02D1'   B9                            CMP     C
+  02D2'   C2 02DD'                      JNZ     PM_NO
+  02D5'   23                            INX     H
+  02D6'   13                            INX     D
+  02D7'   05                            DCR     B
+  02D8'   C3 02AB'                      JMP     PM_LP
+  02DB'                         PM_YES:
+  02DB'   B7                            ORA     A               ; clear CY
+  02DC'   C9                            RET
+  02DD'                         PM_NO:
+  02DD'   37                            STC
+  02DE'   C9                            RET
+                                
+                                ;--- forward search: scan (CSOFF, TXEND) then wrap [0, CSOFF] ---
+  02DF'                         SRCHFW:
+  02DF'   CD 0224'                      CALL    SRCHSET
+  02E2'   CD 0000*                      CALL    GBCSOF          ; HL = cursor byte offset
+  02E5'   22 0000*                      SHLD    SRCH0
+  02E8'   EB                            XCHG                    ; DE = SRCH0
+  02E9'   2A 0000*                      LHLD    SCTXE
+  02EC'   7D                            MOV     A,L
+  02ED'   93                            SUB     E
+  02EE'   4F                            MOV     C,A
+  02EF'   7C                            MOV     A,H
+  02F0'   9A                            SBB     D
+  02F1'   47                            MOV     B,A             ; BC = TXEND - SRCH0
+  02F2'   78                            MOV     A,B
+  02F3'   B1                            ORA     C
+  02F4'   CA 0333'                      JZ      SFW_WRAP        ; cursor at end -> wrap
+  02F7'   0B                            DCX     B               ; count1 = TXEND - SRCH0 - 1
+  02F8'   78                            MOV     A,B
+  02F9'   B1                            ORA     C
+  02FA'   CA 0333'                      JZ      SFW_WRAP
+  02FD'   2A 0000*                      LHLD    SRCH0
+  0300'   23                            INX     H
+  0301'   EB                            XCHG                    ; DE = SRCH0+1
+  0302'   CD 0268'                      CALL    LOG2PH          ; HL = P
+  0305'   50                            MOV     D,B
+	MACRO-80 3.44	09-Dec-81	PAGE	1-12
+
+
+  0306'   59                            MOV     E,C             ; DE = count1
+  0307'                         SFW1:
+  0307'   7A                            MOV     A,D
+  0308'   B3                            ORA     E
+  0309'   CA 0333'                      JZ      SFW_WRAP
+  030C'   1B                            DCX     D
+  030D'   3A 0000*                      LDA     SRCBUF
+  0310'   BE                            CMP     M               ; first byte gate
+  0311'   C2 031E'                      JNZ     SFW1_NX
+  0314'   D5                            PUSH    D
+  0315'   E5                            PUSH    H
+  0316'   CD 02A4'                      CALL    PMATCH
+  0319'   E1                            POP     H
+  031A'   D1                            POP     D
+  031B'   D2 036C'                      JNC     SFW_HIT
+  031E'                         SFW1_NX:
+  031E'   23                            INX     H
+  031F'   3A 0000*                      LDA     SCR1E
+  0322'   BD                            CMP     L
+  0323'   C2 0307'                      JNZ     SFW1
+  0326'   3A 0001*                      LDA     SCR1E+1
+  0329'   BC                            CMP     H
+  032A'   C2 0307'                      JNZ     SFW1
+  032D'   2A 0000*                      LHLD    SCR2S           ; gap jump
+  0330'   C3 0307'                      JMP     SFW1
+  0333'                         SFW_WRAP:
+  0333'   3E 01                         MVI     A,1
+  0335'   32 0000*                      STA     SWRAPF          ; forward scan ran off the bottom -> wrapping to top
+  0338'   2A 0000*                      LHLD    SRCH0
+  033B'   23                            INX     H
+  033C'   EB                            XCHG                    ; DE = count2 = SRCH0+1
+  033D'   2A 0000*                      LHLD    SCBASE          ; P = base (logical 0)
+  0340'                         SFW2:
+  0340'   7A                            MOV     A,D
+  0341'   B3                            ORA     E
+  0342'   CA 042A'                      JZ      SRCH_MISS
+  0345'   1B                            DCX     D
+  0346'   3A 0000*                      LDA     SRCBUF
+  0349'   BE                            CMP     M
+  034A'   C2 0357'                      JNZ     SFW2_NX
+  034D'   D5                            PUSH    D
+  034E'   E5                            PUSH    H
+  034F'   CD 02A4'                      CALL    PMATCH
+  0352'   E1                            POP     H
+  0353'   D1                            POP     D
+  0354'   D2 036C'                      JNC     SFW_HIT
+  0357'                         SFW2_NX:
+  0357'   23                            INX     H
+  0358'   3A 0000*                      LDA     SCR1E
+  035B'   BD                            CMP     L
+  035C'   C2 0340'                      JNZ     SFW2
+  035F'   3A 0001*                      LDA     SCR1E+1
+  0362'   BC                            CMP     H
+  0363'   C2 0340'                      JNZ     SFW2
+  0366'   2A 0000*                      LHLD    SCR2S
+  0369'   C3 0340'                      JMP     SFW2
+	MACRO-80 3.44	09-Dec-81	PAGE	1-13
+
+
+  036C'                         SFW_HIT:
+  036C'   CD 0284'                      CALL    PH2LOG
+  036F'   22 0000*                      SHLD    SCANP
+  0372'   C3 040B'                      JMP     SRCH_HIT
+                                
+                                ;--- backward search: scan [0,CSOFF) downward then wrap (CSOFF,TXEND) down ---
+  0375'                         SRCHBK:
+  0375'   CD 0224'                      CALL    SRCHSET
+  0378'   CD 0000*                      CALL    GBCSOF          ; HL = cursor byte offset
+  037B'   22 0000*                      SHLD    SRCH0
+  037E'   7C                            MOV     A,H
+  037F'   B5                            ORA     L
+  0380'   CA 03B8'                      JZ      SBK_WRAP        ; at offset 0 -> wrap
+  0383'   EB                            XCHG                    ; DE = SRCH0
+  0384'   42                            MOV     B,D
+  0385'   4B                            MOV     C,E             ; BC = SRCH0 = count1
+  0386'   1B                            DCX     D               ; DE = SRCH0-1
+  0387'   CD 0268'                      CALL    LOG2PH          ; HL = P
+  038A'   50                            MOV     D,B
+  038B'   59                            MOV     E,C             ; DE = count1
+  038C'                         SBK1:
+  038C'   7A                            MOV     A,D
+  038D'   B3                            ORA     E
+  038E'   CA 03B8'                      JZ      SBK_WRAP
+  0391'   1B                            DCX     D
+  0392'   3A 0000*                      LDA     SRCBUF
+  0395'   BE                            CMP     M
+  0396'   C2 03A3'                      JNZ     SBK1_NX
+  0399'   D5                            PUSH    D
+  039A'   E5                            PUSH    H
+  039B'   CD 02A4'                      CALL    PMATCH
+  039E'   E1                            POP     H
+  039F'   D1                            POP     D
+  03A0'   D2 036C'                      JNC     SFW_HIT
+  03A3'                         SBK1_NX:
+  03A3'   3A 0000*                      LDA     SCR2S           ; P-- with backward gap jump (SCR2S -> SCR1E)
+  03A6'   BD                            CMP     L
+  03A7'   C2 03B4'                      JNZ     SBK1_D
+  03AA'   3A 0001*                      LDA     SCR2S+1
+  03AD'   BC                            CMP     H
+  03AE'   C2 03B4'                      JNZ     SBK1_D
+  03B1'   2A 0000*                      LHLD    SCR1E
+  03B4'                         SBK1_D:
+  03B4'   2B                            DCX     H
+  03B5'   C3 038C'                      JMP     SBK1
+  03B8'                         SBK_WRAP:
+  03B8'   3E 01                         MVI     A,1
+  03BA'   32 0000*                      STA     SWRAPF          ; backward scan ran off the top -> wrapping to bottom
+  03BD'   2A 0000*                      LHLD    SCTXE
+  03C0'   7C                            MOV     A,H
+  03C1'   B5                            ORA     L
+  03C2'   CA 042A'                      JZ      SRCH_MISS       ; empty buffer
+  03C5'   EB                            XCHG                    ; DE = TXEND
+  03C6'   2A 0000*                      LHLD    SRCH0
+  03C9'   7B                            MOV     A,E
+  03CA'   95                            SUB     L
+	MACRO-80 3.44	09-Dec-81	PAGE	1-14
+
+
+  03CB'   4F                            MOV     C,A
+  03CC'   7A                            MOV     A,D
+  03CD'   9C                            SBB     H
+  03CE'   47                            MOV     B,A             ; BC = TXEND - SRCH0
+  03CF'   0B                            DCX     B               ; count2 = TXEND - SRCH0 - 1
+  03D0'   78                            MOV     A,B
+  03D1'   B1                            ORA     C
+  03D2'   CA 042A'                      JZ      SRCH_MISS
+  03D5'   2A 0000*                      LHLD    SCTXE
+  03D8'   2B                            DCX     H
+  03D9'   EB                            XCHG                    ; DE = TXEND-1
+  03DA'   CD 0268'                      CALL    LOG2PH          ; HL = P
+  03DD'   50                            MOV     D,B
+  03DE'   59                            MOV     E,C             ; DE = count2
+  03DF'                         SBK2:
+  03DF'   7A                            MOV     A,D
+  03E0'   B3                            ORA     E
+  03E1'   CA 042A'                      JZ      SRCH_MISS
+  03E4'   1B                            DCX     D
+  03E5'   3A 0000*                      LDA     SRCBUF
+  03E8'   BE                            CMP     M
+  03E9'   C2 03F6'                      JNZ     SBK2_NX
+  03EC'   D5                            PUSH    D
+  03ED'   E5                            PUSH    H
+  03EE'   CD 02A4'                      CALL    PMATCH
+  03F1'   E1                            POP     H
+  03F2'   D1                            POP     D
+  03F3'   D2 036C'                      JNC     SFW_HIT
+  03F6'                         SBK2_NX:
+  03F6'   3A 0000*                      LDA     SCR2S
+  03F9'   BD                            CMP     L
+  03FA'   C2 0407'                      JNZ     SBK2_D
+  03FD'   3A 0001*                      LDA     SCR2S+1
+  0400'   BC                            CMP     H
+  0401'   C2 0407'                      JNZ     SBK2_D
+  0404'   2A 0000*                      LHLD    SCR1E
+  0407'                         SBK2_D:
+  0407'   2B                            DCX     H
+  0408'   C3 03DF'                      JMP     SBK2
+                                
+  040B'                         SRCH_HIT:
+  040B'   2A 0000*                      LHLD    SCANP
+  040E'   CD 0000*                      CALL    GOTOPOS         ; move cursor to the match; VADJ adjusts the view
+                                        ; No forced full redraw: the main loop's VADJ sees where the cursor
+                                        ; landed and does the cheapest update -- a same-page match is just a
+                                        ; CURPOS, one line off-screen scrolls one row, and only a far jump
+                                        ; raises DIRTY for a full repaint.
+  0411'   3A 0000*                      LDA     SWRAPF
+  0414'   B7                            ORA     A
+  0415'   CA 0429'                      JZ      SH_NOWRAP       ; no wrap -> leave the "/pattern" echo on the row
+  0418'   3A 0000*                      LDA     SRCDIR          ; wrapped: report which boundary we crossed
+  041B'   FE 01                         CPI     1
+  041D'   11 0000*                      LXI     D,SHITBOT       ; forward: hit BOTTOM, continuing at TOP
+  0420'   CA 0426'                      JZ      SH_MSG
+  0423'   11 0000*                      LXI     D,SHITTOP       ; backward: hit TOP, continuing at BOTTOM
+  0426'   C3 0000*              SH_MSG: JMP     STATMSG
+	MACRO-80 3.44	09-Dec-81	PAGE	1-15
+
+
+  0429'                         SH_NOWRAP:
+  0429'   C9                            RET                     ; SHOWPAT's echo (STMSGF=1) stays up
+  042A'                         SRCH_MISS:
+  042A'   21 0000*                      LXI     H,STATBUF       ; compose "Pattern not found: <pattern>"
+  042D'   11 0000*                      LXI     D,SNOTPFX
+  0430'   CD 016B'                      CALL    SCOPYZ
+  0433'   C3 014F'                      JMP     APPATZ
+                                
+                                ;--- LBYTE - HL = logical offset; exit A = byte there, CY clear; CY set if the
+                                ;    offset is past the end of the resident text.
+  0436'                         LBYTE:
+  0436'   22 0000*                      SHLD    LBJ
+  0439'   3E 08                         MVI     A,BD_TXEND
+  043B'   CD 0000*                      CALL    GBLDHW
+  043E'   EB                            XCHG                    ; DE = TXEND
+  043F'   2A 0000*                      LHLD    LBJ
+  0442'   7D                            MOV     A,L
+  0443'   93                            SUB     E
+  0444'   7C                            MOV     A,H
+  0445'   9A                            SBB     D
+  0446'   D2 0478'                      JNC     LB_EOF          ; j >= TXEND
+  0449'   3E 04                         MVI     A,BD_GAPBG
+  044B'   CD 0000*                      CALL    GBLDHW
+  044E'   EB                            XCHG                    ; DE = GAPBG
+  044F'   2A 0000*                      LHLD    LBJ
+  0452'   7D                            MOV     A,L
+  0453'   93                            SUB     E
+  0454'   7C                            MOV     A,H
+  0455'   9A                            SBB     D
+  0456'   DA 046A'                      JC      LB_R1           ; j < GAPBG (in R1)
+                                        ; R2: offset = GAPEN + (j - GAPBG)
+  0459'   2A 0000*                      LHLD    LBJ
+  045C'   CD 0000*                      CALL    SBHLDE          ; HL = HL - DE
+  045F'   E5                            PUSH    H
+  0460'   3E 06                         MVI     A,BD_GAPEN
+  0462'   CD 0000*                      CALL    GBLDHW
+  0465'   D1                            POP     D               ; DE = j - GAPBG
+  0466'   19                            DAD     D               ; HL = GAPEN + (j-GAPBG)
+  0467'   C3 046D'                      JMP     LB_ADDR
+  046A'                         LB_R1:
+  046A'   2A 0000*                      LHLD    LBJ             ; offset = j
+  046D'                         LB_ADDR:
+  046D'   E5                            PUSH    H
+  046E'   3E 00                         MVI     A,BD_BSTAR
+  0470'   CD 0000*                      CALL    GBLDHW
+  0473'   D1                            POP     D               ; DE = offset
+  0474'   19                            DAD     D               ; HL = base + offset
+  0475'   7E                            MOV     A,M
+  0476'   B7                            ORA     A               ; clear CY
+  0477'   C9                            RET
+  0478'                         LB_EOF:
+  0478'   37                            STC
+  0479'   C9                            RET
+                                
+                                ;--- RDPAT - read a search pattern into SRCBUF.  Entry A = prompt char.
+                                ;    Exit: CY clear = search (SRCLEN/SRCBUF set, or kept from the last search on
+	MACRO-80 3.44	09-Dec-81	PAGE	1-16
+
+
+                                ;    a bare CR that reuses the previous pattern -- vi's "/<CR>").  CY set =
+                                ;    cancel (ESC, BS past the prompt, or a bare CR with no previous pattern).
+  047A'                         RDPAT:
+  047A'   32 0000*                      STA     RDPCH
+  047D'   CD 0000*                      CALL    STATHOME        ; clear status row, home cursor to it
+  0480'   3A 0000*                      LDA     RDPCH
+  0483'   CD 0000*                      CALL    OUTCHR
+  0486'   21 0000*                      LXI     H,SRCBUF
+  0489'   0E 00                         MVI     C,0
+  048B'                         RP_LP:
+  048B'   C5                            PUSH    B
+  048C'   E5                            PUSH    H
+  048D'   CD 0000*                      CALL    BCONIN
+  0490'   E1                            POP     H
+  0491'   C1                            POP     B
+  0492'   FE 0D                         CPI     CR
+  0494'   CA 04E0'                      JZ      RP_DONE
+  0497'   FE 08                         CPI     BS
+  0499'   CA 04C3'                      JZ      RP_BS
+  049C'   FE 7F                         CPI     DEL
+  049E'   CA 04C3'                      JZ      RP_BS
+  04A1'   FE 1B                         CPI     ESC
+  04A3'   CA 04F1'                      JZ      RP_CAN
+  04A6'   47                            MOV     B,A             ; candidate char
+  04A7'   79                            MOV     A,C
+  04A8'   FE 28                         CPI     40
+  04AA'   D2 04BB'                      JNC     RP_FULL         ; buffer full: bell, ignore
+  04AD'   78                            MOV     A,B
+  04AE'   77                            MOV     M,A
+  04AF'   23                            INX     H
+  04B0'   0C                            INR     C
+  04B1'   C5                            PUSH    B
+  04B2'   E5                            PUSH    H
+  04B3'   CD 0000*                      CALL    OUTCHR
+  04B6'   E1                            POP     H
+  04B7'   C1                            POP     B
+  04B8'   C3 048B'                      JMP     RP_LP
+  04BB'                         RP_FULL:
+  04BB'   3E 07                         MVI     A,BEL
+  04BD'   CD 0000*                      CALL    OUTCHR
+  04C0'   C3 048B'                      JMP     RP_LP
+  04C3'                         RP_BS:
+  04C3'   79                            MOV     A,C
+  04C4'   B7                            ORA     A
+  04C5'   CA 04F1'                      JZ      RP_CAN           ; BS past the prompt cancels the search
+  04C8'   2B                            DCX     H
+  04C9'   0D                            DCR     C
+  04CA'   C5                            PUSH    B               ; OUTCHR clobbers B,C,H,L -- save the count/ptr
+  04CB'   E5                            PUSH    H
+  04CC'   3E 08                         MVI     A,BS
+  04CE'   CD 0000*                      CALL    OUTCHR
+  04D1'   3E 20                         MVI     A,' '
+  04D3'   CD 0000*                      CALL    OUTCHR
+  04D6'   3E 08                         MVI     A,BS
+  04D8'   CD 0000*                      CALL    OUTCHR
+  04DB'   E1                            POP     H
+	MACRO-80 3.44	09-Dec-81	PAGE	1-17
+
+
+  04DC'   C1                            POP     B
+  04DD'   C3 048B'                      JMP     RP_LP
+  04E0'                         RP_DONE:
+  04E0'   79                            MOV     A,C
+  04E1'   B7                            ORA     A
+  04E2'   CA 04E9'                      JZ      RP_REUSE        ; bare CR -> reuse the previous pattern (if any)
+  04E5'   32 0000*                      STA     SRCLEN          ; A = C (new pattern length)
+  04E8'   C9                            RET                     ; CY clear -> search the freshly typed pattern
+  04E9'                         RP_REUSE:
+  04E9'   3A 0000*                      LDA     SRCLEN          ; keep the previous SRCLEN/SRCBUF untouched; with
+  04EC'   B7                            ORA     A               ; no prior pattern, cancel so the stray prompt
+  04ED'   CA 04F1'                      JZ      RP_CAN          ; char gets cleared (vi does nothing)
+  04F0'   C9                            RET                     ; CY clear (A nonzero) -> search the last pattern
+  04F1'                         RP_CAN:
+  04F1'   37                            STC
+  04F2'   C9                            RET
+                                
+                                ;============================================================
+                                ; % - jump to the matching bracket.  Scans the resident window via LBYTE,
+                                ; tracking nesting depth.  ( ) [ ] { }.  BEL if not on a bracket / no match.
+                                ;============================================================
+  04F3'                         VC_PCT:
+  04F3'   CD 0000*                      CALL    GBPKRT
+  04F6'   FE 28                         CPI     '('
+  04F8'   CA 0519'                      JZ      P_OP1
+  04FB'   FE 5B                         CPI     '['
+  04FD'   CA 0523'                      JZ      P_OP2
+  0500'   FE 7B                         CPI     '{'
+  0502'   CA 052D'                      JZ      P_OP3
+  0505'   FE 29                         CPI     ')'
+  0507'   CA 053F'                      JZ      P_CL1
+  050A'   FE 5D                         CPI     ']'
+  050C'   CA 0549'                      JZ      P_CL2
+  050F'   FE 7D                         CPI     '}'
+  0511'   CA 0553'                      JZ      P_CL3
+  0514'   3E 07                         MVI     A,BEL           ; not on a bracket
+  0516'   C3 0000*                      JMP     OUTCHR
+  0519'   3E 28                 P_OP1:  MVI     A,'('
+  051B'   32 0000*                      STA     PINCC
+  051E'   3E 29                         MVI     A,')'
+  0520'   C3 0534'                      JMP     P_FWD
+  0523'   3E 5B                 P_OP2:  MVI     A,'['
+  0525'   32 0000*                      STA     PINCC
+  0528'   3E 5D                         MVI     A,']'
+  052A'   C3 0534'                      JMP     P_FWD
+  052D'   3E 7B                 P_OP3:  MVI     A,'{'
+  052F'   32 0000*                      STA     PINCC
+  0532'   3E 7D                         MVI     A,'}'
+  0534'   32 0000*              P_FWD:  STA     PDECC
+  0537'   3E 01                         MVI     A,1
+  0539'   32 0000*                      STA     PDIR
+  053C'   C3 0562'                      JMP     PSCAN
+  053F'   3E 29                 P_CL1:  MVI     A,')'
+  0541'   32 0000*                      STA     PINCC
+  0544'   3E 28                         MVI     A,'('
+  0546'   C3 055A'                      JMP     P_BCK
+	MACRO-80 3.44	09-Dec-81	PAGE	1-18
+
+
+  0549'   3E 5D                 P_CL2:  MVI     A,']'
+  054B'   32 0000*                      STA     PINCC
+  054E'   3E 5B                         MVI     A,'['
+  0550'   C3 055A'                      JMP     P_BCK
+  0553'   3E 7D                 P_CL3:  MVI     A,'}'
+  0555'   32 0000*                      STA     PINCC
+  0558'   3E 7B                         MVI     A,'{'
+  055A'   32 0000*              P_BCK:  STA     PDECC
+  055D'   3E FF                         MVI     A,0FFH
+  055F'   32 0000*                      STA     PDIR
+  0562'                         PSCAN:
+  0562'   21 0001                       LXI     H,1
+  0565'   22 0000*                      SHLD    PDEPTH          ; the bracket under the cursor counts as depth 1
+  0568'   CD 0000*                      CALL    GBCSOF          ; HL = cursor byte offset
+  056B'   22 0000*                      SHLD    PSP
+  056E'                         PSC_LP:
+  056E'   3A 0000*                      LDA     PDIR
+  0571'   FE 01                         CPI     1
+  0573'   CA 0585'                      JZ      PSC_FW
+  0576'   2A 0000*                      LHLD    PSP             ; backward
+  0579'   7C                            MOV     A,H
+  057A'   B5                            ORA     L
+  057B'   CA 05C6'                      JZ      PSC_FAIL
+  057E'   2B                            DCX     H
+  057F'   22 0000*                      SHLD    PSP
+  0582'   C3 058C'                      JMP     PSC_CHK
+  0585'   2A 0000*              PSC_FW: LHLD    PSP
+  0588'   23                            INX     H
+  0589'   22 0000*                      SHLD    PSP
+  058C'                         PSC_CHK:
+  058C'   2A 0000*                      LHLD    PSP
+  058F'   CD 0436'                      CALL    LBYTE
+  0592'   DA 05C6'                      JC      PSC_FAIL
+  0595'   47                            MOV     B,A
+  0596'   3A 0000*                      LDA     PINCC
+  0599'   B8                            CMP     B
+  059A'   CA 05A7'                      JZ      PSC_INC
+  059D'   3A 0000*                      LDA     PDECC
+  05A0'   B8                            CMP     B
+  05A1'   CA 05B1'                      JZ      PSC_DEC
+  05A4'   C3 056E'                      JMP     PSC_LP
+  05A7'                         PSC_INC:
+  05A7'   2A 0000*                      LHLD    PDEPTH
+  05AA'   23                            INX     H
+  05AB'   22 0000*                      SHLD    PDEPTH
+  05AE'   C3 056E'                      JMP     PSC_LP
+  05B1'                         PSC_DEC:
+  05B1'   2A 0000*                      LHLD    PDEPTH
+  05B4'   2B                            DCX     H
+  05B5'   22 0000*                      SHLD    PDEPTH
+  05B8'   7C                            MOV     A,H
+  05B9'   B5                            ORA     L
+  05BA'   C2 056E'                      JNZ     PSC_LP
+  05BD'   2A 0000*                      LHLD    PSP             ; depth 0 -> the match
+  05C0'   CD 0000*                      CALL    GOTOPOS
+  05C3'   C3 0000*                      JMP     SETDRTY
+	MACRO-80 3.44	09-Dec-81	PAGE	1-19
+
+
+  05C6'                         PSC_FAIL:
+  05C6'   3E 07                         MVI     A,BEL
+  05C8'   C3 0000*                      JMP     OUTCHR
+                                
+                                        END
+	MACRO-80 3.44	09-Dec-81	PAGE	S
+
+
+Macros:
+
+Symbols:
+0002 	ACT_CURDN       0004 	ACT_CURLT       0003 	ACT_CURRT       
+0001 	ACT_CURUP       000A 	ACT_DEL         000B 	ACT_ESC         
+0009 	ACT_INS         0006 	ACT_LINEN       0005 	ACT_LINST       
+000B 	ACT_MAX         0008 	ACT_PGDN        0007 	ACT_PGUP        
+014F'	APPATZ          0163'	APZ_E           0156'	APZ_LP          
+048E*	BCONIN          0005 	BDOS            0002 	BD_BSIZE        
+0000 	BD_BSTAR        000D 	BD_CSCOL        000E 	BD_CSOFF        
+000C 	BD_CSROW        0016 	BD_FNAME        0004 	BD_GAPBG        
+0006 	BD_GAPEN        0014 	BD_MODIF        0010 	BD_MRKBG        
+0012 	BD_MRKEN        0022 	BD_SIZE         0015 	BD_SPARE        
+000A 	BD_TOPLN        0008 	BD_TXEND        0007 	BEL             
+0001 	BF_CONIN        0002 	BF_CONOUT       000B 	BF_CONST        
+0010 	BF_FCLOSE       0013 	BF_FDEL         0016 	BF_FMAKE        
+000F 	BF_FOPEN        0014 	BF_FREAD        0023 	BF_FSIZE        
+0015 	BF_FWRITE       0019 	BF_GETDSK       0009 	BF_PRTSTR       
+0006 	BF_RAWIO        000A 	BF_RDLINE       0021 	BF_READRN       
+0017 	BF_RENAME       001A 	BF_SETDMA       0022 	BF_WRITRN       
+0008 	BS              0080 	CMDTAIL         001A 	CPMEOF          
+000D 	CR              007F 	DEL             005C 	DFTFCB          
+0124'	DOSRCH          0017 	EDITROW         0000 	EM_CMD          
+0003 	EM_EX           0001 	EM_INS          0002 	EM_RPL          
+0004 	EM_SRCH         001B 	ESC             01F4 	ESCTMO          
+0028 	EXMAX           0020 	FCB_CR          0000 	FCB_DR          
+000C 	FCB_EX          0001 	FCB_FN          0009 	FCB_FT          
+0066'	FCB_LP          0021 	FCB_R0          0022 	FCB_R1          
+0023 	FCB_R2          000F 	FCB_RC          000D 	FCB_S1          
+000E 	FCB_S2          0024 	FCB_SIZ         00B5*	FCCHR           
+005F*	FCDIR           0058'	FCEXE           008E'	FCF_LP          
+00CE*	FCSAV           00BC*	FCTYP           00C5'	FC_DONE         
+00C8'	FC_FAIL         008E'	FC_FWD          0052'	FD_F            
+0044'	FLIPDIR         0110'	FLIPSDIR        002F'	FREAD           
+011E'	FSD_F           0569*	GBCSOF          0471*	GBLDHW          
+01A3*	GBMVLT          01DC*	GBMVRT          019A*	GBPKLT          
+04F4*	GBPKRT          00C6*	GCLR            05C1*	GOTOPOS         
+01FB'	ISWORD          021E'	ISW_NO          0220'	ISW_YES         
+0001 	KT_ACT          0002 	KT_CHAR         0000 	KT_NONE         
+0277'	L2P_R2          046B*	LBJ             0436'	LBYTE           
+046D'	LB_ADDR         0478'	LB_EOF          046A'	LB_R1           
+000A 	LF              0104 	LNMAX           0268'	LOG2PH          
+00FF 	MAXCOLS         0800 	MINGAP          2400 	MINMEM          
+FFFF 	NO_MARK         0000 	NUL             05C9*	OUTCHR          
+0297'	P2L_R2          059E*	PDECC           05B6*	PDEPTH          
+056F*	PDIR            0284'	PH2LOG          0597*	PINCC           
+0188*	PKRTF           02A4'	PMATCH          02BE'	PM_G            
+02AB'	PM_LP           02DD'	PM_NO           02CF'	PM_RD           
+02DB'	PM_YES          0562'	PSCAN           058C'	PSC_CHK         
+05B1'	PSC_DEC         05C6'	PSC_FAIL        0585'	PSC_FW          
+05A7'	PSC_INC         056E'	PSC_LP          05BE*	PSP             
+055A'	P_BCK           053F'	P_CL1           0549'	P_CL2           
+0553'	P_CL3           0534'	P_FWD           0519'	P_OP1           
+0523'	P_OP2           052D'	P_OP3           047A'	RDPAT           
+0481*	RDPCH           0080 	RECSIZ          04C3'	RP_BS           
+	MACRO-80 3.44	09-Dec-81	PAGE	S-1
+
+
+04F1'	RP_CAN          04E0'	RP_DONE         04BB'	RP_FULL         
+048B'	RP_LP           04E9'	RP_REUSE        045D*	SBHLDE          
+038C'	SBK1            03B4'	SBK1_D          03A3'	SBK1_NX         
+03DF'	SBK2            0407'	SBK2_D          03F6'	SBK2_NX         
+03B8'	SBK_WRAP        040C*	SCANP           033E*	SCBASE          
+02A0*	SCGAPB          016B'	SCOPYZ          0405*	SCR1E           
+02B8*	SCR2E           03FE*	SCR2S           0050 	SCRCOLS         
+0018 	SCRROWS         03D6*	SCTXE           05C4*	SETDRTY         
+0307'	SFW1            031E'	SFW1_NX         0340'	SFW2            
+0357'	SFW2_NX         036C'	SFW_HIT         0333'	SFW_WRAP        
+041E*	SHITBOT         0424*	SHITTOP         013B'	SHOWPAT         
+0426'	SH_MSG          0429'	SH_NOWRAP       042E*	SNOTPFX         
+014A'	SP_PC           0487*	SRCBUF          0419*	SRCDIR          
+03C7*	SRCH0           0375'	SRCHBK          02DF'	SRCHFW          
+0224'	SRCHSET         010A'	SRCH_CAN        040B'	SRCH_HIT        
+042A'	SRCH_MISS       04EA*	SRCLEN          01E8*	STARLEN         
+01F1*	STARSAV         01D2*	STARWP          042B*	STATBUF         
+010B*	STATCLR         047E*	STATHOME        0427*	STATMSG         
+0018 	STATROW         0412*	SWRAPF          0009 	TAB             
+0008 	TABWID          03E8 	UBMAX           0002 	UT_DEL          
+0001 	UT_INS          0000 	UT_NONE         000CI'	VCBIGF          
+00FCI'	VCBIGN          0025I'	VCBIGT          003BI'	VC_COMMA        
+0000I'	VC_F            017CI'	VC_HASH         00F4I'	VC_N            
+04F3I'	VC_PCT          00E4I'	VC_QM           0038I'	VC_SEMI         
+00D4I'	VC_SLASH        0174I'	VC_STAR         0018I'	VC_TT           
+0000 	WBOOT           0181'	WRDSCH          01E2*	WSTART          
+01A8'	WS_AT0          01B8'	WS_CAP          01E1'	WS_CAPD         
+01DB'	WS_CAPNX        0199'	WS_FOUND        01F0'	WS_NONE         
+0187'	WS_SKIP         
+
+
+
+No Fatal error(s)
+
+
