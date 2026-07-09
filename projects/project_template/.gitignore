@@ -1,0 +1,25 @@
+# Build outputs.  The convention across projects: a build script W's the
+# artifacts back to this directory, then mirrors them into src/ alongside the
+# sources.  The src/ copies are tracked; the root-level ones are throwaway.
+#
+# These rules are root-anchored (leading /) so they ignore only the top-level
+# copies and leave src/*.COM, src/*.SYM and src/*.PRN tracked.  They are
+# name-agnostic -- rename nothing when you set your target.
+/*.COM
+/*.SYM
+/*.PRN
+
+# The working disk image, rebuilt from a pristine template on every build.
+/CPM22-8MB-56K-SIM.DSK
+
+# M80 relocatables are never worth keeping.
+*.REL
+
+# The build-stamp include is regenerated each build (see build_*.py).
+/src/*BLD.INC
+
+# TEMPLATE.DSK, if your project carries one, is a needed build input (it holds
+# M80/L80); keep it despite the repo-root "*.DSK" rule.
+!TEMPLATE.DSK
+
+__pycache__/
