@@ -85,6 +85,7 @@ prompt, so the port adapts the `Editor` harness:
 | `build_vi.py` | the build driver (simdrive, full speed); targets VIEDIT / KEYTST / SCRTST |
 | `smoke_vi.py` | the full-screen smoke test (per-editor sims, slow throttle) |
 | `src/VI*.MAC`, `src/VI.INC` | VIEDIT source modules |
+| `src/VIEDIT.SUB` | `SUBMIT VIEDIT` build script for assembling on a real CP/M system (not used by `build_vi.py`, but kept in step with it) |
 | `TEMPLATE.DSK` | clean CP/M + M80/L80 (build input) |
 | `altair8800.ini` / `smoke.ini` | boot config (build / reference) |
 

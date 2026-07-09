@@ -143,19 +143,26 @@ command still fits CP/M's ~127-char console line.
 | `VIEND` | end-of-image marker (linked **last**) |
 
 `VI.INC` is the shared `INCLUDE` (constants); `VIBLD.INC` carries the build
-timestamp (regenerated each build).
+timestamp.
 
-In this repository the build is driven from the host, against the real
-`altair8800` simulator:
+To rebuild on a CP/M system with M80 and L80 present, run `SUBMIT VIEDIT`: it
+assembles every module with M80 and links them with L80 into `VIEDIT.COM`.
+
+`VIEDIT.SUB` assumes all fourteen `.MAC` modules, `VI.INC`, and `VIBLD.INC` are
+on the current drive. `VIBLD.INC` just defines the build-stamp string that
+`:stat` prints, so if you do not have one, a single line will do:
 
 ```
-../../simdrive/run build_vi.py          # assemble + link -> VIEDIT.COM, VIEDIT.SYM
-../../simdrive/run smoke_vi.py          # full-screen smoke test
+BLDTS:  DB      '1980-01-01 00:00',0
 ```
 
-`build_vi.py` copies the pristine `TEMPLATE.DSK` (a CP/M 2.2 system disk that
-already carries M80 and L80) to a fresh working image, sends `src/*.MAC` in with
-the **R** utility, assembles every module with M80, links them with L80, and
-pulls `VIEDIT.COM` back out with **W**. On a CP/M system with M80 and L80
-present you can equivalently assemble and link the modules by hand, in the link
-order above, with `VIEND` last.
+`VIEDIT.SUB` also opens with two `R` lines and closes with three `W` lines.
+Those drive the host-file-transfer utilities of the simulator this editor is
+developed on; on real hardware the sources are already on the disk, so CP/M
+reports `R?` / `W?` for each and carries on with the assembly. Trim them if you
+prefer a quiet build.
+
+The link order matters: **`VIEND` must come last** (it marks the end of the
+program image), and the whole `L80` command has to fit CP/M's ~127-character
+console line — which is why VICMD is split into as many modules as it is. The
+current command is 121 characters.
